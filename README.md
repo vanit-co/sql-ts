@@ -1,8 +1,67 @@
 # @vanit-co/sql-ts
 
-A TypeScript SQL query builder using tagged template literals. Write plain SQL with safe, automatic parameter binding and properly quoted identifiers. No DSL to learn, no magic, no ORM.
+[![npm](https://img.shields.io/npm/v/@vanit-co/sql-ts)](https://www.npmjs.com/package/@vanit-co/sql-ts)
+[![CI](https://github.com/vanit-co/sql-ts/actions/workflows/ci.yml/badge.svg)](https://github.com/vanit-co/sql-ts/actions/workflows/ci.yml)
+[![minzipped size](https://img.shields.io/bundlephobia/minzip/@vanit-co/sql-ts)](https://bundlephobia.com/package/@vanit-co/sql-ts)
+![types included](https://img.shields.io/npm/types/@vanit-co/sql-ts)
+[![license](https://img.shields.io/npm/l/@vanit-co/sql-ts)](./LICENSE)
 
-Supports **MySQL** (`?` placeholders, `` ` `` backtick identifiers), **PostgreSQL** (`$n` placeholders, `"` double-quote identifiers) and **SQLite** (through the MySQL format, see [Result object](#result-object)) out of the box.
+**Write plain SQL. Get quoted identifiers, qualified columns and bound parameters for free. Compose queries like data.**
+
+A TypeScript SQL builder using tagged template literals. No DSL to learn, no magic, no ORM. **Zero dependencies, ~2 KB gzipped, ESM and CommonJS.**
+
+Supports **PostgreSQL** (`$n` placeholders, `"` identifiers), **MySQL** (`?` placeholders, `` ` `` identifiers) and **SQLite** (through the MySQL format, see [Result object](#result-object)), all from the same query.
+
+```sh
+npm install @vanit-co/sql-ts
+```
+
+### In 30 seconds
+
+Without it, you hand-qualify every column, alias every result key to avoid collisions, and track placeholder numbers yourself:
+
+```ts
+let text = `SELECT "u"."id" AS "u_id", "u"."email" AS "u_email", "p"."id" AS "p_id", "p"."title" AS "p_title"
+            FROM "posts" "p" JOIN "users" "u" ON "p"."user_id" = "u"."id"`
+const values = []
+if (userId) { values.push(userId); text += ` WHERE "u"."id" = $${values.length}` }
+```
+
+With it, you declare the tables once and the rest follows:
+
+```ts
+import { schema, selectAs, join, where, all, empty } from '@vanit-co/sql-ts'
+
+const users = schema({ table: 'users', columns: ['id', 'email'], alias: 'u' })
+const posts = schema({ table: 'posts', columns: ['id', 'user_id', 'title'], alias: 'p' })
+
+const postsQuery = (userId?: number) =>
+  selectAs`SELECT ${all(users, posts)} FROM ${posts}`
+    .append(join` JOIN ${users} ON ${posts.user_id} = ${users.id}`)
+    .append(userId ? where` WHERE ${users.id} = ${userId}` : empty)
+
+const q = postsQuery(7)
+q.text   // SELECT "u"."id" as "u_id" ,"u"."email" as "u_email" ,"p"."id" as "p_id" ... WHERE "u"."id" = $1
+q.sql    // same query for MySQL / SQLite: `u`.`id` ... WHERE `u`.`id` = ?
+q.values // [7]
+
+await pg.query(q)  // node-postgres reads { text, values }
+```
+
+A typo like `users.emial` is a compile error, and every query is an immutable value you can pass around, `reduce` over or `pipe` through.
+
+### How it compares
+
+|                                         | sql-ts | [sql-template-tag](https://github.com/blakeembrey/sql-template-tag) | [slonik](https://github.com/gajus/slonik) | [kysely](https://kysely.dev) |
+|-----------------------------------------|:------:|:----------------:|:------:|:------:|
+| Plain SQL is the primary API            | ✅ | ✅ | ✅ | ❌ (method-chain DSL) |
+| Identifiers quoted from a typed schema  | ✅ | ❌ | manual `sql.identifier` | ✅ |
+| Automatic `alias.column` / `AS alias_column` | ✅ | ❌ | ❌ | ❌ |
+| One query → PostgreSQL *and* MySQL/SQLite | ✅ | ✅ | ❌ (PostgreSQL only) | per-dialect instance |
+| Composable as a monoid (`concat` / `empty`) | ✅ | partial (`join`, `empty`) | ❌ | ❌ |
+| Executes queries itself (wraps the driver) | ❌ (use your driver) | ❌ | ✅ | ✅ |
+
+Pick **sql-ts** if you like SQL, use your driver directly, and want query building that fits functional code. Pick **kysely** or an ORM if you'd rather not write SQL at all.
 
 ## Why this library?
 
@@ -17,12 +76,6 @@ Writing raw SQL in TypeScript runs into a set of recurring friction points that 
 - **`concat` and `empty` as a monoid** - every tagged template and statement builder returns a `Fragment`. `concat` joins two fragments into one, and `empty` is the identity element. This lets you accumulate query fragments conditionally with `reduce`, compose them with `pipe`, or chain them with `.append` - treating query construction as plain data transformation.
 
 - **`all` and `pick` helpers** - expand an entire table's columns or a chosen subset into a comma-separated list inside any tag, so `SELECT ${all(users, posts)}` replaces repetitive column lists without losing type safety.
-
-## Installation
-
-```sh
-npm install @vanit-co/sql-ts
-```
 
 ## Quick example
 
@@ -389,7 +442,9 @@ q4.values  // []
 
 ---
 
-## Fragment utilities: `concat` and `empty`
+## Composing queries (functional by design): `concat` and `empty`
+
+Every tag and statement builder returns an immutable value, and fragments form a monoid: `concat` is associative and `empty` is its identity. Query building becomes ordinary data transformation, so it works with `reduce`, `pipe` (ramda, Effect, fp-ts) or plain `.append` chains.
 
 ### `concat`
 
@@ -419,7 +474,7 @@ const full = base.append(where`WHERE ${users.id} = ${5}`)
 
 Because `concat` is curried, it fits naturally into a `pipe`. Each `concat(fragment)` call becomes one step in the pipeline, appending a fragment to the result of the previous step.
 
-Using **ramda** (already a dependency of this package):
+Using **ramda** (`npm install ramda`, not needed by this package itself):
 
 ```ts
 import { pipe } from 'ramda'
@@ -494,6 +549,29 @@ q.text
 //  WHERE "u"."id" = $1
 //    AND "p"."title" LIKE $2
 q.values // [7, '%TypeScript%']
+```
+
+---
+
+## Arrays and `IN` lists
+
+An array is bound as a single parameter, which is what the drivers expect:
+
+```ts
+const ids = [1, 2, 3]
+
+// PostgreSQL (node-postgres): use = ANY(...)
+where`WHERE ${users.id} = ANY(${ids})`.text    // WHERE "u"."id" = ANY($1)   values: [[1, 2, 3]]
+
+// MySQL (mysql2, with .query): IN (?) expands the array
+where`WHERE ${users.id} IN (${ids})`.sql       // WHERE `u`.`id` IN (?)     values: [[1, 2, 3]]
+```
+
+SQLite drivers don't expand arrays. Bind the list as JSON instead:
+
+```ts
+sql`WHERE ${users.id} IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`.sql
+// WHERE `id` IN (SELECT value FROM json_each(?))   values: ['[1,2,3]']
 ```
 
 ---

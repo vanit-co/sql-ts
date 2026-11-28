@@ -4,19 +4,18 @@ import { dts } from 'rollup-plugin-dts'
 const config = [
   {
     input: './src/index.ts',
-    output: {
-      file: './dist/index.js',
-      format: 'cjs',
-      sourcemap: true,
-    },
+    output: [
+      { file: './dist/index.js', format: 'cjs', sourcemap: true },
+      { file: './dist/index.mjs', format: 'es', sourcemap: true },
+    ],
     plugins: [typescript({ tsconfig: './tsconfig.json' })]
   }
   ,{
     input: './dist/index.d.ts',
-    output: {
-      file: './dist/index.d.ts',
-      format: 'es'
-    },
+    output: [
+      { file: './dist/index.d.ts', format: 'es' },
+      { file: './dist/index.d.mts', format: 'es' },
+    ],
     plugins: [dts()]
   }
 ]

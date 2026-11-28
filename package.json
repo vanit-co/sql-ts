@@ -4,28 +4,48 @@
   "description": "A TypeScript SQL query builder using tagged template literals. Write plain SQL with safe, automatic parameter binding and properly quoted identifiers. No DSL to learn, no magic, no ORM.",
   "type": "commonjs",
   "main": "./dist/index.js",
+  "module": "./dist/index.mjs",
   "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      },
+      "require": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "sideEffects": false,
   "files": [
-    "./dist/index.js",
-    "./dist/index.d.ts",
+    "dist/index.js",
+    "dist/index.js.map",
+    "dist/index.mjs",
+    "dist/index.mjs.map",
+    "dist/index.d.ts",
+    "dist/index.d.mts",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "test": "vitest run",
-    "build": "npx rollup --config --bundleConfigAsCjs"
+    "build": "npx rollup --config --bundleConfigAsCjs",
+    "lint": "publint && attw --pack .",
+    "prepublishOnly": "npm test && npm run build"
   },
   "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.5",
     "@rollup/plugin-typescript": "^12.3.0",
-    "@types/ramda": "^0.31.1",
+    "publint": "^0.3.25",
     "rollup": "^4.60.0",
     "rollup-plugin-dts": "^6.4.1",
     "tslib": "^2.8.1",
     "typescript": "^5.9.0",
     "vitest": "^4.1.0"
-  },
-  "dependencies": {
-    "ramda": "^0.32.0"
   },
   "repository": {
     "type": "git",
@@ -39,12 +59,29 @@
     "mysql",
     "mysql2",
     "sqlite",
-    "better-sqlite3"
+    "better-sqlite3",
+    "tagged-template",
+    "template-literal",
+    "sql-template",
+    "sql-tag",
+    "query-builder",
+    "typescript",
+    "functional",
+    "fp",
+    "monoid",
+    "composable",
+    "node-postgres",
+    "no-orm",
+    "effect",
+    "ramda"
   ],
   "author": "Geovanny Silva",
   "license": "MIT",
   "bugs": {
     "url": "https://github.com/vanit-co/sql-ts/issues"
   },
-  "homepage": "https://github.com/vanit-co/sql-ts#readme"
+  "homepage": "https://github.com/vanit-co/sql-ts#readme",
+  "engines": {
+    "node": ">=18"
+  }
 }

@@ -379,6 +379,34 @@ rows.map(row => ({
 
 ---
 
+## Typed result rows
+
+Pass a type record to `schema` (note the extra `()`) and the library can derive the row type of your queries. This is opt-in: plain `schema({...})` works exactly as before.
+
+```ts
+import { schema, selectAs, join, all, as, type SelectAsRow, type Row } from '@vanit-co/sql-ts'
+
+const users = schema<{ id: number; email: string }>()({ table: 'users', columns: ['id', 'email'], alias: 'u' })
+const posts = schema<{ id: number; user_id: number; title: string | null }>()({ table: 'posts', columns: ['id', 'user_id', 'title'], alias: 'p' })
+
+// selectAs keys: alias_column
+type PostWithAuthor = SelectAsRow<typeof users | typeof posts>
+// { u_id: number; u_email: string; p_id: number; p_user_id: number; p_title: string | null }
+
+const q = selectAs`SELECT ${all(users, posts)} FROM ${posts}`
+  .append(join` JOIN ${users} ON ${posts.user_id} = ${users.id}`)
+
+const { rows } = await pg.query<PostWithAuthor>(q)
+rows[0][as(posts.title)]   // string | null, and as(posts.title) is typed as 'p_title'
+```
+
+- `SelectAsRow<...>` takes tables or single columns (`typeof users.email | typeof posts.title`), matching `all(...)` and `pick(...)`.
+- `Row<typeof users>` gives bare column names (`{ id: number; email: string }`), matching `sql` / `select`.
+- `columns` must be keys of the type record, so `columns: ['id', 'emial']` is a compile error.
+- `alias(users, 'author')` keeps the types and re-prefixes the keys (`author_id`, ...).
+
+---
+
 ## Statement builders: `insert` and `update`
 
 ### `insert(table, ...rows)`

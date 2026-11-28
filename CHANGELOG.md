@@ -10,6 +10,11 @@ All notable changes to this project are documented here. The format follows
 - Native ES module build (`dist/index.mjs`) alongside the CommonJS build, with an
   `exports` map and separate type declarations for `import` and `require`.
 - `sideEffects: false` for better tree-shaking.
+- Opt-in typed result rows: `schema<{ ... }>()({ ... })` builds a typed table, and the
+  new `SelectAsRow<...>` / `Row<...>` types derive row shapes from it. `as()` returns
+  the literal key (`'u_id'`) for typed columns. Plain `schema({ ... })` keeps exactly
+  the types it had.
+- Public type exports: `Fragment`, `Result`, `SchemaTable`, `TypedTable`, `SelectAsRow`, `Row`.
 
 ### Changed
 - **Zero runtime dependencies**: `ramda` is no longer a dependency. Output is

@@ -1,5 +1,3 @@
-import { range ,zipWith } from 'ramda'
-
 import { Fragment, stringfyIdentifierAndRaw } from './fragment'
 
 type MysqlResult = { readonly sql: string; readonly values: ReadonlyArray<unknown> }
@@ -13,11 +11,7 @@ const toMysql = (s: Fragment): MysqlResult => {
 const toPostgres = (s: Fragment): PostgresResult => {
   const ss = stringfyIdentifierAndRaw('"')(s)
   return {
-    text: ss.strings[0] + zipWith(
-      (i: number, str: string) => `$${i}${str}`,
-      range(1, ss.binds.length + 1),
-      ss.strings.slice(1)
-    ).join(''),
+    text: ss.strings[0] + ss.strings.slice(1).map((str, i) => `$${i + 1}${str}`).join(''),
     values: ss.binds
   }
 }

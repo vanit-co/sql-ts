@@ -1,5 +1,3 @@
-import { transpose } from 'ramda'
-
 import * as sym from './symbol'
 import { fragment } from './fragment'
 import { Column ,SchemaTable,Table } from './schema'
@@ -68,8 +66,10 @@ const dropUndefined = (strings: Array<string> ,binds: Array<any>): [Array<string
 
 const buildTag = (fn: PairTransformer) => (strings: TemplateStringsArray ,...binds: Array<any>): Result => {
   const [ss ,bs] = dropUndefined(strings as unknown as Array<string> ,binds)
-  const [s ,v] = transpose(zipLongest(ss ,bs).flatMap(fn))
-  return result(fragment(s ,v ?? []))
+  const pairs = zipLongest(ss ,bs).flatMap(fn)
+  const strs = pairs.map(([s]) => s)
+  const vals = pairs.slice(0, -1).map(([, v]) => v)
+  return result(fragment(strs ,vals))
 }
 
 const sql = buildTag(pure)

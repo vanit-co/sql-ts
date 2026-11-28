@@ -118,3 +118,20 @@ describe('alias', () => {
     a.nope
   })
 })
+
+describe('typed schema', () => {
+  it('schema() without arguments returns the schema builder', () => {
+    expect(typeof schema()).toBe('function')
+  })
+
+  it('builds the same table as the plain form', () => {
+    const params = { table: 'users', columns: ['id', 'email'] as const, alias: 'u' }
+    const typed = schema<{ id: number; email: string }>()(params)
+    const plain = schema(params)
+    expect(typed[SYM_TABLE]).toEqual(plain[SYM_TABLE])
+    expect(typed.id[SYM_COLUMN]).toEqual(plain.id[SYM_COLUMN])
+    expect(Object.keys(typed)).toEqual(Object.keys(plain))
+    expect(as(typed.email)).toBe('u_email')
+    expect(as(alias(typed, 'a').id)).toBe('a_id')
+  })
+})

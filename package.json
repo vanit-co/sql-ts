@@ -32,7 +32,7 @@
     "CHANGELOG.md"
   ],
   "scripts": {
-    "test": "vitest run",
+    "test": "vitest run --typecheck --typecheck.tsconfig=tsconfig.test.json",
     "build": "npx rollup --config --bundleConfigAsCjs",
     "lint": "publint && attw --pack .",
     "prepublishOnly": "npm test && npm run build"

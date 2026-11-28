@@ -22,13 +22,63 @@ type Params<T extends string> = {
   readonly alias?: string
 }
 
+// Type-only brands: they never exist at runtime. COL carries the prefix, name and
+// value type of a typed column, ROW the row record of a typed table.
+declare const COL: unique symbol
+declare const ROW: unique symbol
+
+type ColumnMeta<P extends string = string, N extends string = string, V = unknown> = {
+  readonly prefix: P
+  readonly name: N
+  readonly type: V
+}
+
+type TypedColumn<P extends string, N extends string, V> = {
+  [KC in symbol]: Column & { readonly [COL]: ColumnMeta<P, N, V> }
+}
+
+// Table built with schema<R>()({...}). Assignable to SchemaTable<T>, so it works
+// everywhere a plain table does.
+type TypedTable<T extends string, A extends string, R> = {
+  readonly [KT in symbol]: Table & { readonly [ROW]: R }
+} & {
+  [K in T]: TypedColumn<A, K, K extends keyof R ? R[K] : unknown>
+}
+
+type TypedParams<T extends string, N extends string, A extends string> = {
+  readonly table: N
+  readonly columns: ReadonlyArray<T>
+  readonly alias?: A
+}
+
+type TypedSchema<R> = <T extends keyof R & string, N extends string, A extends string = N>(
+  params: TypedParams<T, N, A>
+) => TypedTable<T, A, R>
+
+// Metadata of a typed column, or of every column of a typed table; never for untyped input
+type ColumnMetaOf<C> = C extends { readonly [k: symbol]: { readonly [COL]: infer M } }
+  ? M extends ColumnMeta ? M : never
+  : never
+
+type Metas<X> = X extends unknown ? ColumnMetaOf<X> | ColumnMetaOf<X[Exclude<keyof X, symbol>]> : never
+
+// Row shape returned by selectAs: keys are `prefix_column`
+type SelectAsRow<X> = { [M in Metas<X> as `${M['prefix']}_${M['name']}`]: M['type'] }
+
+// Row shape returned by sql / select: keys are the bare column names
+type Row<X> = { [M in Metas<X> as M['name']]: M['type'] }
+
 const makeColumns = <T extends string>(prefix: string ,cols: ReadonlyArray<T>): SchemaColumn<T> =>
   cols.reduce(
     (a, key) => ({ ...a ,[key]: { [sym.SYM_COLUMN]: { name: key ,prefix } }  })
     ,{} as SchemaColumn<T>
   )
 
-const schema = <T extends string>({ table ,columns ,alias }: Params<T>): SchemaTable<T> => {
+function schema<R extends object>(): TypedSchema<R>
+function schema<T extends string>(params: Params<T>): SchemaTable<T>
+function schema<T extends string>(params?: Params<T>): SchemaTable<T> | TypedSchema<object> {
+  if(params === undefined) return schema as unknown as TypedSchema<object>
+  const { table ,columns ,alias } = params
   const resolvedAlias = alias ?? table
   return {
     [sym.SYM_TABLE]: { name: table, alias: resolvedAlias }
@@ -36,17 +86,22 @@ const schema = <T extends string>({ table ,columns ,alias }: Params<T>): SchemaT
   } as SchemaTable<T>
 }
 
-const as = (col: { [K in symbol]: Column }): string => {
+function as<P extends string, N extends string>(col: TypedColumn<P, N, unknown>): `${P}_${N}`
+function as(col: { [K in symbol]: Column }): string
+function as(col: { [K in symbol]: Column }): string {
   const c = col[sym.SYM_COLUMN] as Column
   return c.prefix + '_' + c.name
 }
 
-const alias = <T extends string>(t: SchemaTable<T> ,newAlias: string): SchemaTable<T> =>
-  schema({
+function alias<T extends string, R, NA extends string>(t: TypedTable<T, string, R>, newAlias: NA): TypedTable<T, NA, R>
+function alias<T extends string>(t: SchemaTable<T> ,newAlias: string): SchemaTable<T>
+function alias<T extends string>(t: SchemaTable<T> ,newAlias: string): SchemaTable<T> {
+  return schema({
     table: t[sym.SYM_TABLE].name
     ,columns: Object.keys(t) as Array<T>
     ,alias: newAlias
   })
+}
 
-export type { SchemaTable ,SchemaColumn ,Table ,Column }
+export type { SchemaTable ,SchemaColumn ,Table ,Column ,TypedTable ,TypedColumn ,SelectAsRow ,Row }
 export { schema ,as ,alias }

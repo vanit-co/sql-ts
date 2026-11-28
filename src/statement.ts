@@ -1,6 +1,6 @@
 import * as sym from './symbol'
 import { fragment } from './fragment'
-import { Column ,SchemaTable,Table } from './schema'
+import { Column ,SchemaTable ,Table ,TypedTable } from './schema'
 import { zipLongest } from './list'
 import { Result ,result } from './result'
 import { identifier } from './identifier'
@@ -81,7 +81,7 @@ const empty: Result = sql``
 const value = (v: any): any =>
   v && v[sym.SYM_COLUMN] ? identifier((v[sym.SYM_COLUMN] as Column).name) : v
 
-const insert = <T extends string>(table: SchemaTable<T> ,...colsVals: Array<{ [K in T]?: any }>): Result => {
+const insert = <T extends string>(table: SchemaTable<T> | TypedTable<T, string, unknown> ,...colsVals: Array<{ [K in T]?: any }>): Result => {
   const tableName = table[sym.SYM_TABLE].name
   const columns = Object.keys(colsVals[0]).filter(c => colsVals[0][c as T] !== undefined)
 
@@ -101,7 +101,7 @@ const insert = <T extends string>(table: SchemaTable<T> ,...colsVals: Array<{ [K
   return result(fragment(['insert into ', ...colStrings, ...valStrings, ')'], [identifier(tableName), ...colBinds, ...valBinds]))
 }
 
-const update = <T extends string>(table: SchemaTable<T> ,colsVals: { [K in T]?: any }): Result => {
+const update = <T extends string>(table: SchemaTable<T> | TypedTable<T, string, unknown> ,colsVals: { [K in T]?: any }): Result => {
   const tableName = table[sym.SYM_TABLE].name
   const entries = Object.entries(colsVals).filter(([, v]) => v !== undefined)
 

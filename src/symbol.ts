@@ -7,8 +7,12 @@ const SYM_TABLE = Symbol('sql-ts/table')
 const SYM_RAW = Symbol('sql-ts/raw')
 const SYM_IDENTIFIER = Symbol('sql-ts/identifier')
 
+// for wildcard
+const SYM_EXPR = Symbol('sql-ts/expr')
+
 export {
   SYM_COLUMN
+  ,SYM_EXPR
   ,SYM_IDENTIFIER
   ,SYM_MULTIPLE_COLUMNS
   ,SYM_RAW

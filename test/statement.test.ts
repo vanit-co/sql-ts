@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { empty ,sql, select, s, selectAs, sa, groupBy, g, having, h, join, j, orderBy, o, where, w, insert, update, updateAs } from '../src/statement'
 import { schema, alias } from '../src/schema'
-import { all, pick, raw } from '../src/wildcard'
+import { all, expr, pick, raw } from '../src/wildcard'
 
 const users = schema({ table: 'users', columns: ['id', 'email'] })
 const usersAliased = schema({ table: 'users', columns: ['id', 'email'], alias: 'u' })
@@ -522,6 +522,93 @@ describe('update', () => {
     expect(r.sql).toBe('update `users` set `id` = ? ,`email` = `id`')
     expect(r.text).toBe('update "users" set "id" = $1 ,"email" = "id"')
     expect(r.values).toEqual([99])
+  })
+})
+
+describe('nested fragments', () => {
+  const posts = schema({ table: 'posts', columns: ['id', 'user_id'], alias: 'p' })
+
+  it('splices a fragment instead of binding it', () => {
+    const r = sql`select ${sql`1`}`
+    expect(r.text).toBe('select 1')
+    expect(r.values).toEqual([])
+  })
+
+  it('numbers the nested binds among the outer ones', () => {
+    const r = sql`select ${1} ,${sql`${2} + ${users.id}`} ,${3}`
+    expect(r.text).toBe('select $1 ,$2 + "id" ,$3')
+    expect(r.sql).toBe('select ? ,? + `id` ,?')
+    expect(r.values).toEqual([1, 2, 3])
+  })
+
+  it('keeps how the nested tag rendered its columns', () => {
+    const r = select`select ${usersAliased.email} from ${usersAliased} where ${where`${usersAliased.id} = ${5}`}`
+    expect(r.text).toBe('select "u"."email" from "users" "u" where "u"."id" = $1')
+    expect(r.values).toEqual([5])
+  })
+
+  it('splices into a selectAs list', () => {
+    const r = selectAs`select ${all(usersAliased)} ,${sql`(select 1) as one`} from ${usersAliased}`
+    expect(r.text).toBe('select "u"."id" as "u_id" ,"u"."email" as "u_email" ,(select 1) as one from "users" "u"')
+  })
+
+  it('splices an empty fragment as nothing', () => {
+    expect(sql`a${empty}b`.text).toBe('ab')
+    expect(sql`a ${empty} ${1}`.text).toBe('a  $1')
+  })
+
+  it('keeps nested raw values inline', () => {
+    const r = sql`x ${sql`${raw('now()')} ,${1}`}`
+    expect(r.text).toBe('x now() ,$1')
+    expect(r.values).toEqual([1])
+  })
+
+  it('splices at any depth and at the end', () => {
+    const r = sql`a ${sql`b ${sql`c ${1}`}`} ${2}`
+    expect(r.text).toBe('a b c $1 $2')
+    expect(r.values).toEqual([1, 2])
+    expect(sql`a ${sql`b`}`.text).toBe('a b')
+  })
+
+  it('splices an appended result', () => {
+    const inner = sql`${1}`.append(sql` + ${2}`)
+    expect(sql`select ${inner} ,${3}`.text).toBe('select $1 + $2 ,$3')
+  })
+})
+
+describe('expr', () => {
+  const posts = schema({ table: 'posts', columns: ['id', 'user_id'], alias: 'p' })
+
+  it('renders a computed column under its name', () => {
+    const count = select`select count(*) from ${posts} where ${posts.user_id} = ${usersAliased.id}`
+    const r = selectAs`select ${all(usersAliased)} ,${expr<number>()(count, 'n')} from ${usersAliased}`
+    expect(r.text).toBe(
+      'select "u"."id" as "u_id" ,"u"."email" as "u_email"'
+      + ' ,(select count(*) from "posts" "p" where "p"."user_id" = "u"."id") as "n"'
+      + ' from "users" "u"'
+    )
+    expect(r.sql).toBe(
+      'select `u`.`id` as `u_id` ,`u`.`email` as `u_email`'
+      + ' ,(select count(*) from `posts` `p` where `p`.`user_id` = `u`.`id`) as `n`'
+      + ' from `users` `u`'
+    )
+  })
+
+  it('binds the values of its fragment in order', () => {
+    const r = sql`select ${1} ,${expr<number>()(sql`${5} + 1`, 'six')} ,${2}`
+    expect(r.text).toBe('select $1 ,($2 + 1) as "six" ,$3')
+    expect(r.values).toEqual([1, 5, 2])
+  })
+
+  it('renders the same in every tag', () => {
+    const e = expr<number>()(sql`1`, 'one')
+    expect(sql`select ${e}`.text).toBe('select (1) as "one"')
+    expect(select`select ${e}`.text).toBe('select (1) as "one"')
+    expect(selectAs`select ${e}`.text).toBe('select (1) as "one"')
+  })
+
+  it('quotes its name as an identifier', () => {
+    expect(sql`select ${expr<number>()(sql`1`, 'we"ird')}`.text).toBe('select (1) as "we""ird"')
   })
 })
 

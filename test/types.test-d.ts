@@ -1,7 +1,7 @@
 import { describe, it, expectTypeOf } from 'vitest'
 import {
-  schema, as, alias, all, pick, insert, update, updateAs, sql, select, selectAs, where,
-  type Row, type SelectAsRow, type SchemaTable, type Result,
+  schema, as, alias, all, pick, expr, insert, update, updateAs, sql, select, selectAs, where, empty, concat,
+  type Row, type SelectAsRow, type SchemaTable, type Result, type RowOf,
 } from '../src/index'
 
 const users = schema<{ id: number; email: string; created_at: Date }>()({
@@ -54,8 +54,10 @@ describe('typed schema', () => {
   })
 
   it('typed tables work with every builder', () => {
-    expectTypeOf(selectAs`SELECT ${all(users, posts)} FROM ${posts}`).toEqualTypeOf<Result>()
-    expectTypeOf(select`SELECT ${pick(users.id, posts.title)}`).toEqualTypeOf<Result>()
+    const q1 = selectAs`SELECT ${all(users, posts)} FROM ${posts}`
+    const q2 = select`SELECT ${pick(users.id, posts.title)}`
+    expectTypeOf<RowOf<typeof q1>>().toEqualTypeOf<SelectAsRow<typeof users | typeof posts>>()
+    expectTypeOf<RowOf<typeof q2>>().toEqualTypeOf<{ id: number; title: string | null }>()
     expectTypeOf(where`WHERE ${users.id} = ${1}`).toEqualTypeOf<Result>()
     expectTypeOf(insert(users, { id: 1, email: 'a' })).toEqualTypeOf<Result>()
     expectTypeOf(update(users, { email: 'b' })).toEqualTypeOf<Result>()
@@ -66,6 +68,81 @@ describe('typed schema', () => {
     expectTypeOf(updateAs(users, { email: 'b' })).toEqualTypeOf<Result>()
     // @ts-expect-error unknown column in updateAs
     updateAs(users, { nope: 1 })
+  })
+})
+
+describe('inferred rows', () => {
+  const count = expr<number>()(sql`select 1`, 'n')
+
+  it('selectAs + all gives alias_column keys', () => {
+    const q = selectAs`SELECT ${all(users)} FROM ${users}`
+    expectTypeOf<RowOf<typeof q>>().toEqualTypeOf<SelectAsRow<typeof users>>()
+    expectTypeOf<RowOf<typeof q>['u_email']>().toEqualTypeOf<string>()
+  })
+
+  it('sql and select + pick give bare keys', () => {
+    const q1 = sql`SELECT ${pick(users.id)} FROM ${users}`
+    const q2 = select`SELECT ${pick(users.id, users.email)} FROM ${users}`
+    expectTypeOf<RowOf<typeof q1>>().toEqualTypeOf<{ id: number }>()
+    expectTypeOf<RowOf<typeof q2>>().toEqualTypeOf<{ id: number; email: string }>()
+  })
+
+  it('expr adds its own key, whatever the tag', () => {
+    const q = selectAs`SELECT ${pick(users.id)} ,${count}`
+    expectTypeOf<RowOf<typeof q>>().toEqualTypeOf<SelectAsRow<typeof users.id> & { n: number }>()
+    expectTypeOf<RowOf<typeof q>['n']>().toEqualTypeOf<number>()
+    expectTypeOf<RowOf<typeof q>['u_id']>().toEqualTypeOf<number>()
+  })
+
+  it('bare columns, tables and values add nothing', () => {
+    const q = selectAs`SELECT ${all(users)} FROM ${users} WHERE ${users.id} = ${1}`
+    expectTypeOf<RowOf<typeof q>>().toEqualTypeOf<SelectAsRow<typeof users>>()
+  })
+
+  it('reading a key the query did not select is an error', () => {
+    const q = select`SELECT ${pick(users.id)} FROM ${users}`
+    const row = {} as RowOf<typeof q>
+    // @ts-expect-error email was not selected
+    row.email
+  })
+
+  it('append merges what each side selects and keeps it through a where', () => {
+    const q = selectAs`SELECT ${all(users)}`
+      .append(selectAs` ,${count}`)
+      .append(where` FROM ${users} WHERE ${users.id} = ${1}`)
+      .append(empty)
+    expectTypeOf<RowOf<typeof q>>().toEqualTypeOf<SelectAsRow<typeof users> & { n: number }>()
+  })
+
+  it('concat merges the same way', () => {
+    const q = concat(selectAs` ,${count}`)(selectAs`SELECT ${all(users)}`)
+    expectTypeOf<RowOf<typeof q>>().toEqualTypeOf<SelectAsRow<typeof users> & { n: number }>()
+  })
+
+  it('an untyped table leaves the row open', () => {
+    const plain = schema({ table: 'p', columns: ['x'] })
+    const q = selectAs`SELECT ${all(users, plain)}`
+    expectTypeOf<RowOf<typeof q>>().toEqualTypeOf<Record<string, any>>()
+  })
+
+  it('a query that selects nothing known reads as an open record', () => {
+    expectTypeOf<RowOf<typeof empty>>().toEqualTypeOf<Record<string, any>>()
+    expectTypeOf<RowOf<ReturnType<typeof sql>>>().toEqualTypeOf<Record<string, any>>()
+    const q = sql`select count(*) as total from ${users}`
+    expectTypeOf<RowOf<typeof q>>().toEqualTypeOf<Record<string, any>>()
+    expectTypeOf<RowOf<Result>>().toEqualTypeOf<Record<string, any>>()
+  })
+
+  it('a nested fragment adds nothing', () => {
+    const q = selectAs`SELECT ${all(users)} ,${select`(select ${pick(posts.id)})`}`
+    expectTypeOf<RowOf<typeof q>>().toEqualTypeOf<SelectAsRow<typeof users>>()
+  })
+
+  it('a typed query is still a Result', () => {
+    const q = selectAs`SELECT ${all(users)} FROM ${users}`
+    expectTypeOf(q).toMatchTypeOf<Result>()
+    const run = (r: Result) => r.text
+    run(q)
   })
 })
 

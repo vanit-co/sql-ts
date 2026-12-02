@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { DatabaseSync } from 'node:sqlite'
-import { sql, selectAs, join, where, insert, update, updateAs } from '../src/statement'
+import { sql, select, selectAs, join, where, insert, update, updateAs } from '../src/statement'
 import { schema } from '../src/schema'
-import { all, raw } from '../src/wildcard'
+import { all, expr, pick, raw } from '../src/wildcard'
 import { Result } from '../src/result'
 
 const users = schema({ table: 'users', columns: ['id', 'email', 'we`ird'], alias: 'u' })
@@ -61,6 +61,18 @@ describe('sqlite (.sql)', () => {
       .append(where` where ${users.id} = ${1}`)
       .append(sql` returning ${users.email}`)
     expect(rows(q)).toEqual([{ email: 'r@example.com' }])
+  })
+
+  it('splices a nested where fragment with its binds', () => {
+    const byEmail = where`${users.email} = ${'bob@example.com'}`
+    expect(rows(select`select ${users.id} from ${users} where ${byEmail}`)).toEqual([{ id: 2 }])
+  })
+
+  it('selects a computed column with expr', () => {
+    const count = select`select count(*) from ${posts} where ${posts.user_id} = ${users.id}`
+    const q = selectAs`select ${pick(users.id)} ,${expr<number>()(count, 'posts')} from ${users}`
+      .append(select` order by ${users.id}`)
+    expect(rows(q)).toEqual([{ u_id: 1, posts: 1 }, { u_id: 2, posts: 0 }])
   })
 
   it('supports returning', () => {

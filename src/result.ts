@@ -1,18 +1,22 @@
 import { toMysql, toPostgres } from './dialect'
 import { Fragment, fragment } from './fragment'
+import type { Merge ,Rowed } from './row'
 import { SYM_IDENTIFIER, SYM_RAW } from './symbol'
 
-type Result = {
-  append: (s: Fragment) => Result
+// R is the row the query was inferred to return (see row.ts). `any`, the
+// default, means nothing was inferred, so `Result` alone is what it always was
+// and every Result<R> is assignable to it.
+type Result<R = any> = {
+  append: <S = any>(s: Fragment & Rowed<S>) => Result<Merge<R, S>>
   name?: string
   sql: string
   text: string
   values: Array<any>
-} & Fragment
+} & Fragment & Rowed<R>
 
-const preparedStatementName = (r: Result ,n: string): Result => ({ ...r ,name: n })
+const preparedStatementName = <R>(r: Result<R> ,n: string): Result<R> => ({ ...r ,name: n })
 
-const concat = (right: Fragment) => (left: Fragment): Result => {
+const concat = <S = any>(right: Fragment & Rowed<S>) => <R = any>(left: Fragment & Rowed<R>): Result<Merge<R, S>> => {
   const lastLeft = left.strings[left.strings.length - 1] ?? ''
   const firstRight = right.strings[0] ?? ''
   return result(fragment(

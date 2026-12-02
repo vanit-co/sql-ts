@@ -1,16 +1,27 @@
 import * as sym from './symbol'
 import { Value } from './value'
 import { SchemaTable, Column } from './schema'
+import type { Fragment } from './fragment'
+import type { Columns ,Expr } from './row'
 
-const all = (...tables: Array<SchemaTable<string>>): Value => ({
+// The runtime value is the same as ever; the return type also carries what was
+// passed, so the tags can infer the row a query selects (see row.ts).
+const all = <T extends Array<SchemaTable<string>>>(...tables: T): Columns<T[number]> => ({
   [sym.SYM_MULTIPLE_COLUMNS]: true
   ,content: tables.flatMap(t => Object.values(t).map(x => x[sym.SYM_COLUMN]))
-})
+}) as unknown as Columns<T[number]>
 
-const pick = (...columns: Array<{ [key: symbol]: Column }>): Value => ({
+const pick = <C extends Array<{ [key: symbol]: Column }>>(...columns: C): Columns<C[number]> => ({
   [sym.SYM_MULTIPLE_COLUMNS]: true
   ,content: columns.map(x => x[sym.SYM_COLUMN])
-})
+}) as unknown as Columns<C[number]>
+
+// A computed column: `(<fragment>) as "name"`, and `name: V` in the inferred
+// row. Curried like schema<R>() so V is given and the name is inferred.
+const expr = <V>() => <N extends string>(fragment: Fragment ,name: N): Expr<N, V> => ({
+  [sym.SYM_EXPR]: true
+  ,content: { fragment ,name }
+}) as unknown as Expr<N, V>
 
 const raw = (content: string): Value => ({
   [sym.SYM_RAW]: true
@@ -19,6 +30,7 @@ const raw = (content: string): Value => ({
 
 export {
   all
+  ,expr
   ,pick
   ,raw
 }

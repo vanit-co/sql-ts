@@ -103,5 +103,5 @@ function alias<T extends string>(t: SchemaTable<T> ,newAlias: string): SchemaTab
   })
 }
 
-export type { SchemaTable ,SchemaColumn ,Table ,Column ,TypedTable ,TypedColumn ,SelectAsRow ,Row }
+export type { SchemaTable ,SchemaColumn ,Table ,Column ,TypedTable ,TypedColumn ,SelectAsRow ,Row ,Metas }
 export { schema ,as ,alias }

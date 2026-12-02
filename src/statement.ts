@@ -1,12 +1,33 @@
 import * as sym from './symbol'
-import { fragment } from './fragment'
+import { Fragment ,fragment } from './fragment'
 import { Column ,SchemaTable ,Table ,TypedTable } from './schema'
 import { zipLongest } from './list'
 import { Result ,result } from './result'
 import { identifier } from './identifier'
+import type { RowOfBinds } from './row'
 
 type Pair = [string, any?]
 type PairTransformer = (pair: Pair) => Array<Pair>
+
+// joins whatever string follows it onto the one before: rendering merges a raw
+// into the strings, and `values` leaves it out
+const glue = { [sym.SYM_RAW]: true ,content: '' }
+
+const isFragment = (x: any): x is Fragment =>
+  Array.isArray(x.strings) && Array.isArray(x.binds)
+
+// A fragment interpolated into a tag is spliced in, not bound: its strings join
+// the outer ones and its binds, already resolved by its own tag, keep their
+// place. The glue joins its last string onto whatever comes after it.
+const splice = (s: string ,f: Fragment): Array<Pair> => [
+  ...f.binds.map((b ,i): Pair => [i === 0 ? s + f.strings[0] : f.strings[i] ,b])
+  ,[f.binds.length === 0 ? s + f.strings[0] : f.strings[f.binds.length] ,glue]
+]
+
+const exprColumn = (s: string ,{ fragment ,name }: { fragment: Fragment ,name: string }): Array<Pair> => [
+  ...splice(s + '(' ,fragment)
+  ,[') as ' ,identifier(name)]
+]
 
 const transformer = (table: (s: string ,t: Table) => Array<Pair> ,column: (s: string ,c: Column) => Array<Pair>) => ([ss ,bs]: Pair): Array<Pair> => {
 
@@ -20,6 +41,10 @@ const transformer = (table: (s: string ,t: Table) => Array<Pair> ,column: (s: st
 
   if(bs[sym.SYM_MULTIPLE_COLUMNS]) return (bs.content as Array<Column>)
     .flatMap((c ,i) => i === 0 ? column(ss ,c) : column(' ,' ,c))
+
+  if(bs[sym.SYM_EXPR]) return exprColumn(ss ,bs.content)
+
+  if(isFragment(bs)) return splice(ss ,bs)
 
   return [[ss ,bs]]
 
@@ -64,17 +89,21 @@ const dropUndefined = (strings: Array<string> ,binds: Array<any>): [Array<string
   return [outStrings ,outBinds]
 }
 
-const buildTag = (fn: PairTransformer) => (strings: TemplateStringsArray ,...binds: Array<any>): Result => {
-  const [ss ,bs] = dropUndefined(strings as unknown as Array<string> ,binds)
-  const pairs = zipLongest(ss ,bs).flatMap(fn)
-  const strs = pairs.map(([s]) => s)
-  const vals = pairs.slice(0, -1).map(([, v]) => v)
-  return result(fragment(strs ,vals))
-}
+// M is how the tag names the columns it selects: 'as' for selectAs
+// (`alias_column`), 'bare' for the rest (`column`). The row it returns is
+// inferred from the binds (see row.ts).
+const buildTag = <M extends 'as' | 'bare'>(fn: PairTransformer) =>
+  <B extends Array<unknown>>(strings: TemplateStringsArray ,...binds: B): Result<RowOfBinds<B, M>> => {
+    const [ss ,bs] = dropUndefined(strings as unknown as Array<string> ,binds)
+    const pairs = zipLongest(ss ,bs).flatMap(fn)
+    const strs = pairs.map(([s]) => s)
+    const vals = pairs.slice(0, -1).map(([, v]) => v)
+    return result(fragment(strs ,vals))
+  }
 
-const sql = buildTag(pure)
-const select = buildTag(prefix)
-const selectAs = buildTag(alias)
+const sql = buildTag<'bare'>(pure)
+const select = buildTag<'bare'>(prefix)
+const selectAs = buildTag<'as'>(alias)
 
 const empty: Result = sql``
 

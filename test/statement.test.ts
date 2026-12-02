@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { empty ,sql, select, s, selectAs, sa, groupBy, g, having, h, join, j, orderBy, o, where, w, insert, update } from '../src/statement'
+import { empty ,sql, select, s, selectAs, sa, groupBy, g, having, h, join, j, orderBy, o, where, w, insert, update, updateAs } from '../src/statement'
 import { schema, alias } from '../src/schema'
 import { all, pick, raw } from '../src/wildcard'
 
@@ -522,6 +522,59 @@ describe('update', () => {
     expect(r.sql).toBe('update `users` set `id` = ? ,`email` = `id`')
     expect(r.text).toBe('update "users" set "id" = $1 ,"email" = "id"')
     expect(r.values).toEqual([99])
+  })
+})
+
+describe('updateAs', () => {
+  it('names the target with the table alias', () => {
+    const r = updateAs(usersAliased, { email: 'new@example.com' })
+    expect(r.sql).toBe('update `users` as `u` set `email` = ?')
+    expect(r.text).toBe('update "users" as "u" set "email" = $1')
+    expect(r.values).toEqual(['new@example.com'])
+  })
+
+  it('updates multiple columns', () => {
+    const r = updateAs(usersAliased, { id: 99, email: 'updated@example.com' })
+    expect(r.sql).toBe('update `users` as `u` set `id` = ? ,`email` = ?')
+    expect(r.text).toBe('update "users" as "u" set "id" = $1 ,"email" = $2')
+    expect(r.values).toEqual([99, 'updated@example.com'])
+  })
+
+  it('uses the table name as the alias when the schema gives none', () => {
+    const r = updateAs(users, { email: 'x@x.com' })
+    expect(r.text).toBe('update "users" as "users" set "email" = $1')
+    expect(r.values).toEqual(['x@x.com'])
+  })
+
+  it('lets a where tag qualify its columns with the alias', () => {
+    const r = updateAs(usersAliased, { email: 'x@x.com' }).append(where` where ${usersAliased.id} = ${7}`)
+    expect(r.sql).toBe('update `users` as `u` set `email` = ? where `u`.`id` = ?')
+    expect(r.text).toBe('update "users" as "u" set "email" = $1 where "u"."id" = $2')
+    expect(r.values).toEqual(['x@x.com', 7])
+  })
+
+  it('keeps set columns and column values unqualified', () => {
+    const r = updateAs(usersAliased, { email: usersAliased.id })
+    expect(r.text).toBe('update "users" as "u" set "email" = "id"')
+    expect(r.values).toEqual([])
+  })
+
+  it('binds null, discards undefined and inlines raw values', () => {
+    const r = updateAs(usersAliased, { id: raw('id + 1'), email: null })
+    expect(r.text).toBe('update "users" as "u" set "id" = id + 1 ,"email" = $1')
+    expect(r.values).toEqual([null])
+    expect(updateAs(usersAliased, { id: 1, email: undefined }).text).toBe('update "users" as "u" set "id" = $1')
+  })
+
+  it('escapes quotes in the table name and the alias', () => {
+    const odd = schema({ table: 'we"ird`table', columns: ['id'], alias: 'a"b`c' })
+    const r = updateAs(odd, { id: 1 })
+    expect(r.text).toBe('update "we""ird`table" as "a""b`c" set "id" = $1')
+    expect(r.sql).toBe('update `we"ird``table` as `a"b``c` set `id` = ?')
+  })
+
+  it('leaves update as it was', () => {
+    expect(update(usersAliased, { email: 'x@x.com' }).text).toBe('update "users" set "email" = $1')
   })
 })
 

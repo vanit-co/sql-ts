@@ -101,17 +101,27 @@ const insert = <T extends string>(table: SchemaTable<T> | TypedTable<T, string, 
   return result(fragment(['insert into ', ...colStrings, ...valStrings, ')'], [identifier(tableName), ...colBinds, ...valBinds]))
 }
 
-const update = <T extends string>(table: SchemaTable<T> | TypedTable<T, string, unknown> ,colsVals: { [K in T]?: any }): Result => {
-  const tableName = table[sym.SYM_TABLE].name
-  const entries = Object.entries(colsVals).filter(([, v]) => v !== undefined)
+// The set list is the same whatever names the target, so both update builders
+// share it and only hand over how the statement opens. Set columns stay
+// unqualified: PostgreSQL rejects `set "u"."email"`.
+const buildUpdate = (head: (t: Table) => [Array<string> ,Array<any>]) =>
+  <T extends string>(table: SchemaTable<T> | TypedTable<T, string, unknown> ,colsVals: { [K in T]?: any }): Result => {
+    const entries = Object.entries(colsVals).filter(([, v]) => v !== undefined)
 
-  const [strings ,binds] = entries.reduce<[Array<string> ,Array<any>]>(
-    ([ss ,bs], [colName, v], i) => [[...ss ,i === 0 ? ' set ' : ' ,' ,' = '] ,[...bs ,identifier(colName) ,value(v)]]
-    ,[['update '] ,[identifier(tableName)]]
-  )
+    const [strings ,binds] = entries.reduce<[Array<string> ,Array<any>]>(
+      ([ss ,bs], [colName, v], i) => [[...ss ,i === 0 ? ' set ' : ' ,' ,' = '] ,[...bs ,identifier(colName) ,value(v)]]
+      ,head(table[sym.SYM_TABLE])
+    )
 
-  return result(fragment([...strings, ''], binds))
-}
+    return result(fragment([...strings, ''], binds))
+  }
+
+const update = buildUpdate(t => [['update '] ,[identifier(t.name)]])
+
+// The target carries the table's alias, so a where built with the `where` tag,
+// whose columns are qualified with that alias, resolves against it. `as` is
+// spelled out because SQLite only accepts the alias with it.
+const updateAs = buildUpdate(t => [['update ' ,' as '] ,[identifier(t.name) ,identifier(t.alias)]])
 
 export {
   empty
@@ -132,4 +142,5 @@ export {
   ,select as w
   ,insert
   ,update
+  ,updateAs
 }

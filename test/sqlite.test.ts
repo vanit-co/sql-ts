@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { DatabaseSync } from 'node:sqlite'
-import { sql, selectAs, join, where, insert, update } from '../src/statement'
+import { sql, selectAs, join, where, insert, update, updateAs } from '../src/statement'
 import { schema } from '../src/schema'
 import { all, raw } from '../src/wildcard'
 import { Result } from '../src/result'
@@ -46,6 +46,21 @@ describe('sqlite (.sql)', () => {
       u_id: 1, u_email: 'alice@example.com', 'u_we`ird': 'a',
       p_id: 10, p_user_id: 1, p_title: 'hello'
     }])
+  })
+
+  it('updates through the alias with a where tag', () => {
+    run(updateAs(users, { email: 'aliased@example.com' }).append(where` where ${users.id} = ${2}`))
+    expect(rows(sql`select ${users.email} from ${users} order by ${users.id}`))
+      .toEqual([{ email: 'alice@example.com' }, { email: 'aliased@example.com' }])
+  })
+
+  // SQLite's returning only names the target's columns bare: `u`.`email` is
+  // "no such column", so it is built with the sql tag even after updateAs
+  it('returns unqualified columns after an aliased update', () => {
+    const q = updateAs(users, { email: 'r@example.com' })
+      .append(where` where ${users.id} = ${1}`)
+      .append(sql` returning ${users.email}`)
+    expect(rows(q)).toEqual([{ email: 'r@example.com' }])
   })
 
   it('supports returning', () => {

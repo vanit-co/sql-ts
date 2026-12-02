@@ -1,6 +1,6 @@
 import { describe, it, expectTypeOf } from 'vitest'
 import {
-  schema, as, alias, all, pick, insert, update, sql, select, selectAs, where,
+  schema, as, alias, all, pick, insert, update, updateAs, sql, select, selectAs, where,
   type Row, type SelectAsRow, type SchemaTable, type Result,
 } from '../src/index'
 
@@ -63,6 +63,9 @@ describe('typed schema', () => {
     insert(users, { nope: 1 })
     // @ts-expect-error unknown column in update
     update(users, { nope: 1 })
+    expectTypeOf(updateAs(users, { email: 'b' })).toEqualTypeOf<Result>()
+    // @ts-expect-error unknown column in updateAs
+    updateAs(users, { nope: 1 })
   })
 })
 
@@ -98,5 +101,11 @@ describe('untyped schema keeps its previous types', () => {
   it('typed tables are assignable to SchemaTable', () => {
     expectTypeOf(users).toMatchTypeOf<SchemaTable<'id' | 'email'>>()
     expectTypeOf(sql`SELECT ${users.id}`).toEqualTypeOf<Result>()
+  })
+
+  it('updateAs accepts an untyped table', () => {
+    expectTypeOf(updateAs(plain, { email: 'b' })).toEqualTypeOf<Result>()
+    // @ts-expect-error unknown column in updateAs
+    updateAs(plain, { nope: 1 })
   })
 })

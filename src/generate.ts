@@ -1,0 +1,119 @@
+// Writes the type records `schema<R>()` takes, from what the database says its
+// columns are. No driver is imported: run `postgresColumns` with your own and
+// hand the rows to `generate`.
+
+// $1 is the list of schemas to read, as text[]. Tables and views: materialized
+// views are not in information_schema. A domain reads as its base type.
+const postgresColumns = `select c.table_schema ,c.table_name ,c.column_name ,c.ordinal_position ,c.is_nullable ,c.data_type ,c.udt_name
+  ,(select array_agg(e.enumlabel::text order by e.enumsortorder)
+      from pg_catalog.pg_type t
+      join pg_catalog.pg_enum e on e.enumtypid = t.oid
+      join pg_catalog.pg_namespace n on n.oid = t.typnamespace
+     where n.nspname = c.udt_schema
+       and t.typname = case when c.data_type = 'ARRAY' then substr(c.udt_name ,2) else c.udt_name end) as enum_labels
+from information_schema.columns c
+where c.table_schema = any($1::text[])
+order by c.table_schema ,c.table_name ,c.ordinal_position`
+
+type ColumnInfo = {
+  readonly table_schema: string
+  readonly table_name: string
+  readonly column_name: string
+  readonly ordinal_position?: number | string
+  // information_schema says 'YES' or 'NO'
+  readonly is_nullable: string | boolean
+  readonly data_type: string
+  readonly udt_name: string
+  readonly enum_labels?: ReadonlyArray<string> | null
+}
+
+type GenerateOptions = {
+  // TypeScript type by udt_name (`timestamptz`, `_int4` for an array), for a
+  // driver or a parser that reads a type differently from the defaults
+  readonly types?: Readonly<Record<string, string>>
+  readonly typeName?: string
+}
+
+// What node-postgres hands back with its default parsers (pg-types). A type it
+// has no parser for arrives as the text postgres sent, so that is the fallback.
+const scalarTypes: Readonly<Record<string, string>> = {
+  int2: 'number' ,int4: 'number' ,oid: 'number' ,float4: 'number' ,float8: 'number'
+  ,int8: 'string' ,numeric: 'string' ,money: 'string'
+  ,bool: 'boolean'
+  ,date: 'Date' ,timestamp: 'Date' ,timestamptz: 'Date'
+  ,json: 'unknown' ,jsonb: 'unknown' ,interval: 'unknown'
+  ,bytea: 'Buffer'
+  ,point: '{ x: number; y: number }'
+  ,circle: '{ x: number; y: number; radius: number }'
+}
+
+// Only these arrays are parsed; any other comes back as its literal ('{a,b}').
+// Not always the scalar's type: numeric[] parses to numbers.
+const arrayTypes: Readonly<Record<string, string>> = {
+  _bool: 'Array<boolean>'
+  ,_int2: 'Array<number>' ,_int4: 'Array<number>' ,_oid: 'Array<number>'
+  ,_float4: 'Array<number>' ,_float8: 'Array<number>' ,_numeric: 'Array<number>'
+  ,_int8: 'Array<string>'
+  ,_bpchar: 'Array<string>' ,_varchar: 'Array<string>' ,_text: 'Array<string>' ,_regproc: 'Array<string>'
+  ,_macaddr: 'Array<string>' ,_inet: 'Array<string>' ,_cidr: 'Array<string>' ,_uuid: 'Array<string>'
+  ,_money: 'Array<string>' ,_time: 'Array<string>' ,_timetz: 'Array<string>' ,_numrange: 'Array<string>'
+  ,_date: 'Array<Date>' ,_timestamp: 'Array<Date>' ,_timestamptz: 'Array<Date>'
+  ,_interval: 'Array<unknown>' ,_json: 'Array<unknown>' ,_jsonb: 'Array<unknown>'
+  ,_bytea: 'Array<Buffer>'
+  ,_point: 'Array<{ x: number; y: number }>'
+}
+
+const isNullable = (c: ColumnInfo) => c.is_nullable === true || c.is_nullable === 'YES'
+
+const literalUnion = (labels: ReadonlyArray<string>) => labels.map(l => JSON.stringify(l)).join(' | ')
+
+const tsType = (types: Readonly<Record<string, string>>) => (c: ColumnInfo): string => {
+  const isArray = c.data_type === 'ARRAY'
+  const labels = c.enum_labels && c.enum_labels.length > 0 ? c.enum_labels : undefined
+
+  const base =
+    types[c.udt_name]
+    ?? (isArray ? arrayTypes[c.udt_name] : undefined)
+    ?? (!isArray && labels ? literalUnion(labels) : undefined)
+    ?? (isArray ? 'string' : scalarTypes[c.udt_name] ?? 'string')
+
+  return isNullable(c) ? `${base} | null` : base
+}
+
+const key = (name: string) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) ? name : JSON.stringify(name)
+
+const byOrdinal = (a: ColumnInfo ,b: ColumnInfo) =>
+  Number(a.ordinal_position ?? 0) - Number(b.ordinal_position ?? 0)
+
+const compare = (a: string ,b: string) => a < b ? -1 : a > b ? 1 : 0
+
+// The text of a module exporting one type: table → column → TypeScript type.
+// A table is keyed `schema.table` only when the columns span several schemas.
+const generate = (columns: ReadonlyArray<ColumnInfo> ,options: GenerateOptions = {}): string => {
+  const typeOf = tsType(options.types ?? {})
+  const qualify = new Set(columns.map(c => c.table_schema)).size > 1
+  const tableKey = (c: ColumnInfo) => qualify ? `${c.table_schema}.${c.table_name}` : c.table_name
+
+  const tables = columns.reduce<Map<string, Array<ColumnInfo>>>(
+    (m ,c) => m.set(tableKey(c) ,[...(m.get(tableKey(c)) ?? []) ,c])
+    ,new Map()
+  )
+
+  const body = [...tables.keys()].sort(compare).map(t => [
+    `  ${key(t)}: {`
+    ,...[...tables.get(t)!].sort(byOrdinal).map(c => `    ${key(c.column_name)}: ${typeOf(c)}`)
+    ,'  }'
+  ].join('\n')).join('\n')
+
+  return [
+    '// generated by @vanit-co/sql-ts from the database: do not edit'
+    ,''
+    ,`export type ${options.typeName ?? 'Rows'} = {`
+    ,...(body ? [body] : [])
+    ,'}'
+    ,''
+  ].join('\n')
+}
+
+export type { ColumnInfo ,GenerateOptions }
+export { generate ,postgresColumns }

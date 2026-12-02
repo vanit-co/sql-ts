@@ -1,20 +1,24 @@
 import typescript from '@rollup/plugin-typescript'
 import { dts } from 'rollup-plugin-dts'
 
+// the package root and the `./generate` subpath. generate imports nothing from
+// the rest, so each entry builds to one file with no shared chunk
+const input = { index: './src/index.ts' ,generate: './src/generate.ts' }
+
 const config = [
   {
-    input: './src/index.ts',
+    input,
     output: [
-      { file: './dist/index.js', format: 'cjs', sourcemap: true },
-      { file: './dist/index.mjs', format: 'es', sourcemap: true },
+      { dir: './dist', entryFileNames: '[name].js', format: 'cjs', exports: 'named', sourcemap: true },
+      { dir: './dist', entryFileNames: '[name].mjs', format: 'es', sourcemap: true },
     ],
     plugins: [typescript({ tsconfig: './tsconfig.json' })]
   }
   ,{
-    input: './dist/index.d.ts',
+    input: { index: './dist/index.d.ts' ,generate: './dist/generate.d.ts' },
     output: [
-      { file: './dist/index.d.ts', format: 'es' },
-      { file: './dist/index.d.mts', format: 'es' },
+      { dir: './dist', entryFileNames: '[name].d.ts', format: 'es' },
+      { dir: './dist', entryFileNames: '[name].d.mts', format: 'es' },
     ],
     plugins: [dts()]
   }

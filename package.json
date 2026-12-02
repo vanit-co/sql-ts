@@ -17,7 +17,24 @@
         "default": "./dist/index.js"
       }
     },
+    "./generate": {
+      "import": {
+        "types": "./dist/generate.d.mts",
+        "default": "./dist/generate.mjs"
+      },
+      "require": {
+        "types": "./dist/generate.d.ts",
+        "default": "./dist/generate.js"
+      }
+    },
     "./package.json": "./package.json"
+  },
+  "typesVersions": {
+    "*": {
+      "generate": [
+        "./dist/generate.d.ts"
+      ]
+    }
   },
   "sideEffects": false,
   "files": [
@@ -27,6 +44,12 @@
     "dist/index.mjs.map",
     "dist/index.d.ts",
     "dist/index.d.mts",
+    "dist/generate.js",
+    "dist/generate.js.map",
+    "dist/generate.mjs",
+    "dist/generate.mjs.map",
+    "dist/generate.d.ts",
+    "dist/generate.d.mts",
     "README.md",
     "LICENSE",
     "CHANGELOG.md"

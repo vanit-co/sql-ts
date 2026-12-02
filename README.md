@@ -396,7 +396,7 @@ type PostWithAuthor = SelectAsRow<typeof users | typeof posts>
 const q = selectAs`SELECT ${all(users, posts)} FROM ${posts}`
   .append(join` JOIN ${users} ON ${posts.user_id} = ${users.id}`)
 
-const { rows } = await pg.query<PostWithAuthor>(q)
+const { rows } = await pg.query<RowOf<typeof q>>(q)   // RowOf<typeof q> is PostWithAuthor
 rows[0][as(posts.title)]   // string | null, and as(posts.title) is typed as 'p_title'
 ```
 
@@ -404,6 +404,83 @@ rows[0][as(posts.title)]   // string | null, and as(posts.title) is typed as 'p_
 - `Row<typeof users>` gives bare column names (`{ id: number; email: string }`), matching `sql` / `select`.
 - `columns` must be keys of the type record, so `columns: ['id', 'emial']` is a compile error.
 - `alias(users, 'author')` keeps the types and re-prefixes the keys (`author_id`, ...).
+
+### Inferred rows: `RowOf`
+
+A query carries the row it selects, so you don't have to name it. `RowOf<typeof q>` reads it, for the driver:
+
+```ts
+import { selectAs, select, where, all, pick, type RowOf } from '@vanit-co/sql-ts'
+
+const q = selectAs`SELECT ${all(users)} FROM ${users}`
+  .append(where` WHERE ${users.id} = ${7}`)
+type R = RowOf<typeof q>                // { u_id: number; u_email: string }
+
+const q2 = select`SELECT ${pick(users.email)} FROM ${users}`
+type R2 = RowOf<typeof q2>              // { email: string }
+
+const { rows } = await pg.query<RowOf<typeof q>>(q)
+rows[0].u_email                          // string
+rows[0].u_name                           // compile error: not selected
+```
+
+Only some interpolations add to the row, because the same column reads the same in a select list and in a `WHERE`:
+
+- `all(...)` and `pick(...)` of typed tables add their columns: `alias_column` under `selectAs`, the bare name under `sql` and `select`.
+- `expr<V>()(fragment, name)` adds `name: V`, whatever the tag (see below).
+- Bare columns (`${users.id}`), tables, values and nested fragments add nothing. To select a single column and have it typed, use `pick(users.id)`.
+- `append` and `concat` merge both sides, so a `WHERE` or `ORDER BY` appended to a select keeps its row.
+- An untyped table in `all(...)` or `pick(...)` leaves the row open (`Record<string, any>`), and a query nothing was inferred for reads as `Record<string, any>`, as before. `Result` on its own is still the untyped result, and every typed one is assignable to it.
+
+### Computed columns: `expr`
+
+`expr<V>()(fragment, name)` renders `(<fragment>) as "name"` and types the column. It is curried like `schema<R>()`, so `V` is given and the name is inferred:
+
+```ts
+import { selectAs, select, all, expr, type RowOf } from '@vanit-co/sql-ts'
+
+const postCount = select`select count(*)::int from ${posts} where ${posts.user_id} = ${users.id}`
+
+const q = selectAs`SELECT ${all(users)} ,${expr<number>()(postCount, 'post_count')} FROM ${users}`
+q.text
+// SELECT "u"."id" as "u_id" ,"u"."email" as "u_email"
+//   ,(select count(*)::int from "posts" "p" where "p"."user_id" = "u"."id") as "post_count" FROM "users" "u"
+type R = RowOf<typeof q>   // { u_id: number; u_email: string; post_count: number }
+```
+
+`V` is what the driver hands back, which is not always what the SQL computes: node-postgres returns `count(*)` (a `bigint`) as a string, hence the `::int` above.
+
+### Generating the type records: `@vanit-co/sql-ts/generate`
+
+The type records can be generated from the database, so they can't drift from the schema. The `generate` subpath has the introspection query and a function that turns its rows into a type. It imports no driver: you run the query with your own.
+
+```ts
+import { writeFileSync } from 'node:fs'
+import { postgresColumns, generate } from '@vanit-co/sql-ts/generate'
+
+const { rows } = await pg.query(postgresColumns, [['public']])   // $1: the schemas to read
+writeFileSync('src/db/rows.ts', generate(rows))
+```
+
+```ts
+// src/db/rows.ts, generated
+export type Rows = {
+  users: {
+    id: number
+    email: string
+    created_at: Date
+  }
+}
+
+// your schema file
+import type { Rows } from './rows'
+const users = schema<Rows['users']>()({ table: 'users', columns: ['id', 'email', 'created_at'], alias: 'u' })
+```
+
+- The types are what node-postgres returns with its default parsers, not what the column holds: `int8`, `numeric` and `money` are `string`, `date` and the timestamps are `Date`, `json`/`jsonb` are `unknown`. Arrays follow the same parsers (`numeric[]` is `number[]`), and an array node-postgres has no parser for, enum arrays included, comes back as its literal (`string`).
+- If you set your own parsers, or use another driver, say so with `types`, keyed by `udt_name` (`_name` for an array): `generate(rows, { types: { timestamptz: 'string', int8: 'number' } })`.
+- Nullable columns get `| null`, enums become a union of their labels, a domain is read as its base type, and a table is keyed `schema.table` only when more than one schema is read. `typeName` renames the type (`Rows` by default).
+- Tables and views are read; materialized views aren't in `information_schema`, so they aren't.
 
 ---
 
@@ -494,6 +571,15 @@ q.values  // ['new@example.com', 42]
 ## Composing queries (functional by design): `concat` and `empty`
 
 Every tag and statement builder returns an immutable value, and fragments form a monoid: `concat` is associative and `empty` is its identity. Query building becomes ordinary data transformation, so it works with `reduce`, `pipe` (ramda, Effect, fp-ts) or plain `.append` chains.
+
+A fragment can also be interpolated into a tag, and it is spliced in: its text keeps what its own tag rendered, and its values are numbered among the outer ones.
+
+```ts
+const byEmail = where`${users.email} = ${'a@b.com'}`
+const q = select`SELECT ${users.id} FROM ${users} WHERE ${byEmail} AND ${users.id} > ${10}`
+q.text    // SELECT "u"."id" FROM "users" "u" WHERE "u"."email" = $1 AND "u"."id" > $2
+q.values  // ['a@b.com', 10]
+```
 
 ### `concat`
 

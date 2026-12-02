@@ -10,6 +10,19 @@ All notable changes to this project are documented here. The format follows
 - `updateAs(table, colsVals)`: an `update` whose table carries its alias
   (`update "users" as "u" set ...`), so a `where` built with the `where` tag
   resolves against it. `update` is unchanged.
+- Inferred result rows: a query carries the row its `all(...)`, `pick(...)` and
+  `expr(...)` select, merged through `append` and `concat`, and `RowOf<typeof q>`
+  reads it for the driver. `Result` is now `Result<R = any>`; `Result` alone is
+  the untyped result it always was.
+- `expr<V>()(fragment, name)`: a computed column, rendered `(<fragment>) as "name"`
+  and typed `name: V`.
+- `@vanit-co/sql-ts/generate`: `postgresColumns` (the introspection query) and
+  `generate(columns, options)`, which writes the type records for `schema<R>()`,
+  typed the way node-postgres parses each column by default.
+
+### Fixed
+- A fragment interpolated into a tag is spliced in. It used to be bound as one
+  parameter holding the whole object.
 
 ## [1.1.0] - 2026-11-28
 

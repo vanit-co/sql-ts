@@ -407,7 +407,7 @@ rows[0][as(posts.title)]   // string | null, and as(posts.title) is typed as 'p_
 
 ---
 
-## Statement builders: `insert` and `update`
+## Statement builders: `insert`, `update` and `updateAs`
 
 ### `insert(table, ...rows)`
 
@@ -441,7 +441,7 @@ Column objects used as values are resolved to quoted identifiers rather than bou
 
 ### `update(table, colsVals)`
 
-Builds a parameterised `UPDATE ... SET ...` statement (without a `WHERE` clause - compose that separately using `concat`).
+Builds a parameterised `UPDATE ... SET ...` statement (without a `WHERE` clause - compose that separately using `concat`). The table is written without its alias, so build the `WHERE` with the `sql` tag; to use the `where` tag, use [`updateAs`](#updateastable-colsvals).
 
 ```ts
 import { schema, update, raw } from '@vanit-co/sql-ts'
@@ -467,6 +467,27 @@ const q4 = update(users, { email: users.id })
 q4.text    // update "users" set "email" = "id"
 q4.values  // []
 ```
+
+### `updateAs(table, colsVals)`
+
+Same as `update`, but the table carries its alias, so a `WHERE` built with the `where` tag (whose columns are qualified with the alias) resolves against it. Everything else (`raw`, column values, `null` bound, `undefined` dropped) works as in `update`.
+
+```ts
+import { schema, updateAs, where } from '@vanit-co/sql-ts'
+
+const users = schema({ table: 'users', columns: ['id', 'email'], alias: 'u' })
+
+const q = updateAs(users, { email: 'new@example.com' })
+  .append(where` where ${users.id} = ${42}`)
+q.text    // update "users" as "u" set "email" = $1 where "u"."id" = $2
+q.sql     // update `users` as `u` set `email` = ? where `u`.`id` = ?
+q.values  // ['new@example.com', 42]
+```
+
+- The `SET` columns stay unqualified, because PostgreSQL rejects `set "u"."email"`. Columns you append to the `SET` list yourself have to be unqualified as well, so add them with the `sql` tag.
+- `as` is written out because SQLite only accepts the alias with it. PostgreSQL and MySQL accept it either way.
+- A table without an alias uses its name: `update "users" as "users"`.
+- `RETURNING` can name the alias in PostgreSQL (`returning "u"."id"`). SQLite only takes bare column names there, so for SQLite build it with the `sql` tag.
 
 ---
 
@@ -632,7 +653,7 @@ q.text    // SELECT COUNT(*) AS total FROM users
 q.values  // []
 ```
 
-`raw` works anywhere a value is accepted, including the column values passed to `insert` and `update`.
+`raw` works anywhere a value is accepted, including the column values passed to `insert`, `update` and `updateAs`.
 
 ---
 

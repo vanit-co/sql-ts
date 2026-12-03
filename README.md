@@ -8,15 +8,20 @@
 
 **Write plain SQL. Get quoted identifiers, qualified columns and bound parameters for free. Compose queries like data.**
 
-A TypeScript SQL builder using tagged template literals. No DSL to learn, no magic, no ORM. **Zero dependencies, ~2 KB gzipped, ESM and CommonJS.**
+sql-ts is a small TypeScript library for building SQL with tagged template literals. You keep writing SQL; it takes care of the tedious and risky parts:
 
-Supports **PostgreSQL** (`$n` placeholders, `"` identifiers), **MySQL** (`?` placeholders, `` ` `` identifiers) and **SQLite** (through the MySQL format, see [Result object](#result-object)), all from the same query.
+- **Safe by default.** Every value you interpolate becomes a bound parameter, and table and column names come from your schema, properly quoted. No string concatenation, no injection.
+- **Your SQL, your driver.** sql-ts only builds `{ text, values }`. Run it with node-postgres, mysql2 or SQLite, exactly as you do today. No DSL to learn, no ORM.
+- **Composes like data.** Every query is an immutable value. Add a `WHERE` only when a filter is set, share fragments between queries, build them with `reduce` or `pipe`.
+- **Typed when you want it.** Typos in column names are compile errors, and with a typed schema each query knows the shape of the rows it returns.
+
+Zero dependencies, under 2 KB minified and gzipped, ESM and CommonJS. Works with **PostgreSQL**, **MySQL** and **SQLite**, all from the same query.
 
 ```sh
 npm install @vanit-co/sql-ts
 ```
 
-### In 30 seconds
+## In 30 seconds
 
 Without it, you hand-qualify every column, alias every result key to avoid collisions, and track placeholder numbers yourself:
 
@@ -42,15 +47,177 @@ const postsQuery = (userId?: number) =>
 
 const q = postsQuery(7)
 q.text   // SELECT "u"."id" as "u_id" ,"u"."email" as "u_email" ,"p"."id" as "p_id" ... WHERE "u"."id" = $1
-q.sql    // same query for MySQL / SQLite: `u`.`id` ... WHERE `u`.`id` = ?
+q.sql    // the same query for MySQL and SQLite: SELECT `u`.`id` as `u_id` ... WHERE `u`.`id` = ?
 q.values // [7]
 
 await pg.query(q)  // node-postgres reads { text, values }
 ```
 
-A typo like `users.emial` is a compile error, and every query is an immutable value you can pass around, `reduce` over or `pipe` through.
+A typo like `users.emial` is a compile error, and `q` is a plain value you can pass around and extend.
 
-### How it compares
+## Contents
+
+- [Getting started](#getting-started)
+- [Which tag do I use?](#which-tag-do-i-use)
+- [How it compares](#how-it-compares)
+- [Reference](#reference)
+  - [Schema](#schema)
+  - [The result object](#the-result-object)
+  - [Template tags](#template-tags)
+  - [Column helpers: `all`, `pick` and `as`](#column-helpers-all-pick-and-as)
+  - [Typed result rows](#typed-result-rows)
+  - [Statement builders: `insert`, `update` and `updateAs`](#statement-builders-insert-update-and-updateas)
+  - [Composing queries: `append`, `concat` and `empty`](#composing-queries-append-concat-and-empty)
+  - [Arrays and `IN` lists](#arrays-and-in-lists)
+  - [Raw SQL: `raw`](#raw-sql-raw)
+  - [Prepared statements: `preparedStatementName`](#prepared-statements-preparedstatementname)
+  - [Dialect functions: `toPostgres` and `toMysql`](#dialect-functions-topostgres-and-tomysql)
+- [Safety](#safety)
+- [Common pitfalls](#common-pitfalls)
+
+---
+
+## Getting started
+
+Six short steps, from describing your tables to writing data. The examples build on each other.
+
+### 1. Describe your tables
+
+A schema says what a table is called, which columns you will use, and the short alias queries refer to it by. You write it once and import it wherever you query that table.
+
+```ts
+import { schema } from '@vanit-co/sql-ts'
+
+const users = schema({ table: 'users', columns: ['id', 'email', 'name'], alias: 'u' })
+const posts = schema({ table: 'posts', columns: ['id', 'user_id', 'title'], alias: 'p' })
+
+users.email   // a column you can interpolate; users.emial is a compile error
+```
+
+### 2. Write a query
+
+Write SQL as usual and interpolate the schema and your values. Tables and columns become quoted names; values become placeholders.
+
+```ts
+import { select, where } from '@vanit-co/sql-ts'
+
+const q = select`SELECT ${users.id}, ${users.email} FROM ${users}`
+  .append(where` WHERE ${users.email} = ${'ada@example.com'}`)
+
+q.text    // SELECT "u"."id", "u"."email" FROM "users" "u" WHERE "u"."email" = $1
+q.sql     // SELECT `u`.`id`, `u`.`email` FROM `users` `u` WHERE `u`.`email` = ?
+q.values  // ['ada@example.com']
+```
+
+`.text` is the PostgreSQL form (`$1` placeholders, `"` quotes), `.sql` the MySQL and SQLite form (`?` placeholders, `` ` `` quotes), and `.values` the parameters, in order. `.append` adds a fragment at the end, and `where` is the same tag as `select`, named after the clause it builds. Note the space at the start of `` ` WHERE ...` ``: appending joins the text as-is.
+
+### 3. Run it
+
+Hand the query to your driver. sql-ts never opens a connection.
+
+```ts
+// node-postgres: reads .text and .values
+const { rows } = await client.query(q)
+
+// mysql2: reads .sql and .values
+const [rows] = await connection.query(q)
+
+// SQLite (better-sqlite3, node:sqlite): use .sql and spread the values
+const rows = db.prepare(q.sql).all(...q.values)
+```
+
+### 4. Read the rows
+
+When you join tables, both may have an `id`. The `selectAs` tag names every column `alias_column` in the result, so nothing collides, and `as(column)` gives you that key back.
+
+```ts
+import { selectAs, join, all, as } from '@vanit-co/sql-ts'
+
+const q = selectAs`SELECT ${all(users, posts)} FROM ${posts}`
+  .append(join` JOIN ${users} ON ${users.id} = ${posts.user_id}`)
+
+q.text
+// SELECT "u"."id" as "u_id" ,"u"."email" as "u_email" ,"u"."name" as "u_name"
+//   ,"p"."id" as "p_id" ,"p"."user_id" as "p_user_id" ,"p"."title" as "p_title"
+//   FROM "posts" "p" JOIN "users" "u" ON "u"."id" = "p"."user_id"   (wrapped)
+
+const { rows } = await client.query(q)
+rows.map(row => ({
+  title:  row[as(posts.title)],   // row.p_title
+  author: row[as(users.email)],   // row.u_email
+}))
+```
+
+`all(...)` expands every column of the tables you give it. To have TypeScript know the shape of `rows` too, see [Typed result rows](#typed-result-rows).
+
+### 5. Add conditions
+
+Because a query is a value, optional filters are just `append` with a condition. `empty` is the fragment that adds nothing.
+
+```ts
+import { selectAs, where, orderBy, all, empty } from '@vanit-co/sql-ts'
+
+const findPosts = ({ userId, title }: { userId?: number; title?: string }) =>
+  selectAs`SELECT ${all(posts)} FROM ${posts}`
+    .append(where` WHERE true`)
+    .append(userId !== undefined ? where` AND ${posts.user_id} = ${userId}` : empty)
+    .append(title !== undefined ? where` AND ${posts.title} ILIKE ${`%${title}%`}` : empty)
+    .append(orderBy` ORDER BY ${posts.id} DESC`)
+
+findPosts({ userId: 7 }).text
+// SELECT "p"."id" as "p_id" ,"p"."user_id" as "p_user_id" ,"p"."title" as "p_title" FROM "posts" "p"
+//   WHERE true AND "p"."user_id" = $1 ORDER BY "p"."id" DESC   (wrapped)
+
+findPosts({ userId: 7, title: 'sql' }).values  // [7, '%sql%']
+```
+
+An `undefined` interpolation is dropped, so `${cond ? fragment : undefined}` works as well as `empty`. `null` is different: it is bound, and reaches the database as `NULL`.
+
+### 6. Write data
+
+`insert` and `update` build the statement from an object of column → value. Columns you leave `undefined` are skipped, so a partial update is just a partial object.
+
+```ts
+import { insert, updateAs, where, sql } from '@vanit-co/sql-ts'
+
+const add = insert(users, { email: 'ada@example.com', name: 'Ada' })
+  .append(sql` RETURNING ${users.id}`)
+add.text    // insert into "users" ("email" ,"name") values ($1 ,$2) RETURNING "id"
+add.values  // ['ada@example.com', 'Ada']
+
+const rename = updateAs(users, { name: 'Ada Lovelace', email: undefined })
+  .append(where` WHERE ${users.id} = ${1}`)
+rename.text    // update "users" as "u" set "name" = $1 WHERE "u"."id" = $2
+rename.values  // ['Ada Lovelace', 1]
+```
+
+`updateAs` gives the table its alias, so the `where` tag's `"u"."id"` resolves. With plain `update`, build the `WHERE` with the `sql` tag instead (see [Common pitfalls](#common-pitfalls)).
+
+That's the whole workflow. The rest of this page is the detail of each piece.
+
+---
+
+## Which tag do I use?
+
+The tags differ only in how they write the tables and columns you interpolate. Values are always bound.
+
+| tag | `${users}` becomes | `${users.email}` becomes | use it for |
+|-----|-------------------|-------------------------|------------|
+| `sql` | `"users"` | `"email"` | single-table statements, `RETURNING`, the `WHERE` after `update` |
+| `select` (`s`) | `"users" "u"` | `"u"."email"` | queries with aliases: `FROM`, `JOIN`, `WHERE`, `ORDER BY` |
+| `where` (`w`), `join` (`j`), `orderBy` (`o`), `groupBy` (`g`), `having` (`h`) | `"users" "u"` | `"u"."email"` | the same tag as `select`, named after the clause you are writing |
+| `selectAs` (`sa`) | `"users" "u"` | `"u"."email" as "u_email"` | the select list only, when joined tables share column names |
+
+And the helpers you interpolate into them:
+
+- `all(users, posts)` expands every column of the tables; `pick(users.id, posts.title)` the ones you name.
+- `as(users.email)` is the result key `selectAs` gives a column: `'u_email'`.
+- `expr<number>()(fragment, 'name')` is a computed column, `(...) as "name"`.
+- `raw('now()')` puts trusted SQL text in as-is, never bound.
+
+---
+
+## How it compares
 
 |                                         | sql-ts | [sql-template-tag](https://github.com/blakeembrey/sql-template-tag) | [slonik](https://github.com/gajus/slonik) | [kysely](https://kysely.dev) |
 |-----------------------------------------|:------:|:----------------:|:------:|:------:|
@@ -63,378 +230,230 @@ A typo like `users.emial` is a compile error, and every query is an immutable va
 
 Pick **sql-ts** if you like SQL, use your driver directly, and want query building that fits functional code. Pick **kysely** or an ORM if you'd rather not write SQL at all.
 
-## Why this library?
-
-Writing raw SQL in TypeScript runs into a set of recurring friction points that this library addresses directly:
-
-- **Automatic identifier quoting** - table and column names are interpolated as properly quoted identifiers (`` `name` `` for MySQL, `"name"` for PostgreSQL), never as bind parameters. No manual quoting, no dialect-specific escaping scattered across your codebase.
-
-- **Table alias and qualified column references** - the `select` tag (and its aliases `groupBy`, `having`, `join`, `orderBy`, `where`) automatically expands schema tables as `"table" "alias"` and columns as `"alias"."column"`, so JOIN-heavy queries stay unambiguous without hand-writing every qualified reference.
-
-- **Column alias expansion** - `selectAs` goes further, rendering each column as `"alias"."column" as "alias_column"`. When querying multiple joined tables, result-set keys no longer collide.
-
-- **`concat` and `empty` as a monoid** - every tagged template and statement builder returns a `Fragment`. `concat` joins two fragments into one, and `empty` is the identity element. This lets you accumulate query fragments conditionally with `reduce`, compose them with `pipe`, or chain them with `.append` - treating query construction as plain data transformation.
-
-- **`all` and `pick` helpers** - expand an entire table's columns or a chosen subset into a comma-separated list inside any tag, so `SELECT ${all(users, posts)}` replaces repetitive column lists without losing type safety.
-
-## Quick example
-
-**sql** tag takes care of quoting the identifiers (tables and columns) with the proper quotes `` ` `` for MySQL and `"` for PostgreSQL.
-
-```ts
-import { schema, sql, all } from '@vanit-co/sql-ts'
-
-const users = schema({ table: 'users', columns: ['id', 'email'] })
-
-const query = sql`SELECT ${all(users)} FROM ${users} WHERE ${users.id} = ${42}`
-
-// PostgreSQL
-console.log(query.text)   // SELECT "id" ,"email" FROM "users" WHERE "id" = $1
-
-// MySQL
-console.log(query.sql)    // SELECT `id` ,`email` FROM `users` WHERE `id` = ?
-
-console.log(query.values) // [42]
-```
-
-## Full query example
-
-**select** tag works like **sql** but automatically adds table aliases and column prefixes. The other tags **groupBy**, **having**, **join**, **orderBy** and **where** are just aliases to **select** with the aim of maintaining semantics. The **selectAs** tag besides the column prefixes will also add the column alias using the format `$prefix_$columnName`.
-
-```ts
-import { schema, select, selectAs, join, where, all, insert, update, empty } from '@vanit-co/sql-ts'
-
-const users = schema({ table: 'users', columns: ['id', 'email'], alias: 'u' })
-const posts = schema({ table: 'posts', columns: ['id', 'user_id', 'title'], alias: 'p' })
-
-const id = 42
-
-// SELECT with JOIN
-const query = selectAs`SELECT ${all(users, posts)} FROM ${posts}`
-  .append(join`JOIN ${users} ON ${posts.user_id} = ${users.id}`)
-  .append(id ? where`WHERE ${users.id} = ${42}` : empty)
-
-query.text
-// SELECT "u"."id" as "u_id" ,"u"."email" as "u_email" ,"p"."id" as "p_id" ,"p"."user_id" as "p_user_id" ,"p"."title" as "p_title"
-// FROM "posts" "p"
-// JOIN "users" "u" ON "p"."user_id" = "u"."id"
-// WHERE "u"."id" = $1
-query.values // [42]
-
-// INSERT
-const ins = insert(users, { id: 1, email: 'alice@example.com' })
-ins.text    // insert into "users" ("id" ,"email") values ($1 ,$2)
-ins.values  // [1, 'alice@example.com']
-
-// UPDATE
-const upd = update(users, { email: 'new@example.com' }).append(sql` where ${users.id} = ${id}`)
-upd.text    // update "users" set "email" = $1 where "id" = $2
-upd.values  // ['new@example.com', 42]
-```
-
 ---
 
-## Core concepts
+## Reference
 
-### Schema
-
-Define your tables once. The schema carries table and column metadata used by the template tags to produce properly quoted, prefixed identifiers.
+Unless an example declares its own, the examples below use these two tables:
 
 ```ts
 import { schema } from '@vanit-co/sql-ts'
 
-const users = schema({ table: 'users', columns: ['id', 'email'] })
-
-// With a table alias (useful for self-joins or verbose table names)
-const u = schema({ table: 'users', columns: ['id', 'email'], alias: 'u' })
+const users = schema({ table: 'users', columns: ['id', 'email', 'name'], alias: 'u' })
+const posts = schema({ table: 'posts', columns: ['id', 'user_id', 'title'], alias: 'p' })
 ```
 
-`schema` takes:
+### Schema
+
+`schema` describes a table once, for every query that uses it.
+
 | field | type | description |
 |-------|------|-------------|
-| `table` | `string` | The actual table name in the database |
-| `columns` | `string[]` | Column names to expose as typed properties |
-| `alias` | `string` (optional) | Alias used for prefixing columns; defaults to `table` |
+| `table` | `string` | The table's name in the database |
+| `columns` | `string[]` | The columns you query; each becomes a property (`users.email`) |
+| `alias` | `string` (optional) | The name queries use for the table; defaults to `table` |
 
-After calling `schema`, the returned object has a typed property for each column (`users.id`, `users.email`, etc.).
+Without an alias, the table's own name is used: `"users" "users"` and `"users"."email"`. That works, but a short alias keeps long queries readable.
 
-#### Multiple aliases for the same table: `alias`
+To have the columns typed, give `schema` a type record (note the extra `()`): `schema<{ id: number; email: string }>()({ ... })`. See [Typed result rows](#typed-result-rows).
 
-`alias(table, newAlias)` returns a copy of a schema under a different alias, keeping the same table and typed columns. The original schema is left untouched, so it is handy in local scope for self-joins or joining the same table more than once.
+#### The same table twice: `alias`
+
+`alias(table, newAlias)` returns a copy of a schema under another alias, for self-joins or joining a table more than once. The original is left as it was.
 
 ```ts
 import { schema, alias, selectAs, join, pick } from '@vanit-co/sql-ts'
 
-const users = schema({ table: 'users', columns: ['id', 'email'] })
-const posts = schema({ table: 'posts', columns: ['author_id', 'reviewer_id'], alias: 'p' })
+const people = schema({ table: 'users', columns: ['id', 'email'] })
+const reviews = schema({ table: 'reviews', columns: ['author_id', 'reviewer_id'], alias: 'r' })
 
-const author   = alias(users, 'author')
-const reviewer = alias(users, 'reviewer')
+const author   = alias(people, 'author')
+const reviewer = alias(people, 'reviewer')
 
-const q = selectAs`SELECT ${pick(author.email, reviewer.email)} FROM ${posts}`
-  .append(join` JOIN ${author} ON ${posts.author_id} = ${author.id}`)
-  .append(join` JOIN ${reviewer} ON ${posts.reviewer_id} = ${reviewer.id}`)
+const q = selectAs`SELECT ${pick(author.email, reviewer.email)} FROM ${reviews}`
+  .append(join` JOIN ${author} ON ${reviews.author_id} = ${author.id}`)
+  .append(join` JOIN ${reviewer} ON ${reviews.reviewer_id} = ${reviewer.id}`)
 
 q.text
-// SELECT "author"."email" as "author_email" ,"reviewer"."email" as "reviewer_email" FROM "posts" "p"
-//   JOIN "users" "author" ON "p"."author_id" = "author"."id"
-//   JOIN "users" "reviewer" ON "p"."reviewer_id" = "reviewer"."id"
+// SELECT "author"."email" as "author_email" ,"reviewer"."email" as "reviewer_email" FROM "reviews" "r"
+//   JOIN "users" "author" ON "r"."author_id" = "author"."id"
+//   JOIN "users" "reviewer" ON "r"."reviewer_id" = "reviewer"."id"   (wrapped)
 ```
 
----
+### The result object
 
-### Result object
-
-Every template tag and statement builder returns a `Result` object with three properties:
+Every tag and statement builder returns the same kind of value:
 
 | property | description |
 |----------|-------------|
-| `.sql` | Query string in MySQL format (`?` placeholders, backtick-quoted identifiers), also used for SQLite |
-| `.text` | Query string in PostgreSQL format (`$n` placeholders, double-quote identifiers) |
-| `.values` | Array of bind values in order, ready to pass to your database driver |
+| `.text` | The query for PostgreSQL: `$1` placeholders, `"` quoted names |
+| `.sql` | The query for MySQL and SQLite: `?` placeholders, `` ` `` quoted names |
+| `.values` | The bound values, in order |
+| `.append(fragment)` | A new query with `fragment` added at the end (the original is unchanged) |
+| `.name` | Set by [`preparedStatementName`](#prepared-statements-preparedstatementname) |
 
-Pass these directly to your driver:
+node-postgres reads `{ text, values }` and mysql2 reads `{ sql, values }`, so you pass the query itself. With SQLite, pass `.sql` and spread `.values`: SQLite reads `$1` as a named parameter, so `.text` would leave the values unbound.
 
 ```ts
-// node-postgres (pg)
-await client.query(query)
-
-// mysql2
-await connection.query(query)
-
-// better-sqlite3 / node:sqlite
-db.prepare(query.sql).all(...query.values)
+await client.query(q)                    // node-postgres
+await connection.query(q)                // mysql2
+db.prepare(q.sql).all(...q.values)       // better-sqlite3, node:sqlite
 ```
 
-SQLite accepts backtick-quoted identifiers and `?` placeholders, so use `.sql` with it. Do not use `.text`: SQLite reads `$1` as a named parameter, so positional values won't bind.
+### Template tags
 
----
+#### `sql`
 
-## Template tag functions
-
-### `sql`
-
-The base tag. Interpolated plain values become bind parameters. Interpolated schema tables become their bare name identifier; columns become their bare column name identifier (no table prefix).
+The base tag: tables and columns become their bare quoted names.
 
 ```ts
 import { sql } from '@vanit-co/sql-ts'
 
-const users = schema({ table: 'users', columns: ['id', 'email'] })
-
-// Plain values → bind parameters
-const q1 = sql`SELECT * FROM users WHERE id = ${42}`
-q1.text   // SELECT * FROM users WHERE id = $1
-q1.values // [42]
-
-// Schema table → quoted identifier (name only)
-const q2 = sql`FROM ${users}`
-q2.text   // FROM "users"
-
-// Schema column → quoted identifier (name only, no prefix)
-const q3 = sql`SELECT ${users.id}`
-q3.text   // SELECT "id"
+const q = sql`SELECT ${users.email} FROM ${users} WHERE ${users.id} = ${42}`
+q.text    // SELECT "email" FROM "users" WHERE "id" = $1
+q.values  // [42]
 ```
 
-### `select` (alias: `s`)
+#### `select` (short: `s`)
 
-Like `sql`, but schema tables are rendered as `"name" "alias"` and columns are rendered as `"alias"."column"`. Use this for `SELECT`, `FROM`, `JOIN`, and `WHERE` clauses when you want fully qualified column references.
+Tables are written with their alias, and columns qualified by it. Use it whenever a query names more than one table, and for the `WHERE`, `JOIN` and `ORDER BY` of one that does.
 
 ```ts
-import { select, s, schema } from '@vanit-co/sql-ts'
+import { select } from '@vanit-co/sql-ts'
 
-const users = schema({ table: 'users', columns: ['id', 'email'] })
-const u = schema({ table: 'users', columns: ['id', 'email'], alias: 'u' })
-
-// Table → name + alias
-select`FROM ${users}`.text  // FROM "users" "users"
-select`FROM ${u}`.text      // FROM "users" "u"
-
-// Column → alias.column
-select`SELECT ${users.email}`.text  // SELECT "users"."email"
-select`SELECT ${u.email}`.text      // SELECT "u"."email"
-
-// Mix with values
-select`SELECT ${users.id} WHERE id = ${7}`.text    // SELECT "users"."id" WHERE id = $1
-select`SELECT ${users.id} WHERE id = ${7}`.values  // [7]
-
-// Short alias
-s`SELECT ${users.id}`.text  // SELECT "users"."id"
+select`SELECT ${users.email} FROM ${users}`.text
+// SELECT "u"."email" FROM "users" "u"
 ```
 
-### `selectAs` (alias: `sa`)
+#### `selectAs` (short: `sa`)
 
-Same as `select` for tables, but columns are rendered as `"alias"."column" as "alias_column"`. Use this when fetching from multiple joined tables and you want unambiguous aliased column names in the result set.
+Like `select`, and each column is also named `alias_column` in the result, so columns of joined tables don't collide. It belongs in the select list only: anywhere else, the `as` it adds is a syntax error (see [Common pitfalls](#common-pitfalls)).
 
 ```ts
-import { selectAs, sa, schema } from '@vanit-co/sql-ts'
+import { selectAs } from '@vanit-co/sql-ts'
 
-const users = schema({ table: 'users', columns: ['id', 'email'] })
-const u = schema({ table: 'users', columns: ['id', 'email'], alias: 'u' })
-
-selectAs`SELECT ${users.id}`.text   // SELECT "users"."id" as "users_id"
-selectAs`SELECT ${users.email}`.text // SELECT "users"."email" as "users_email"
-
-// With alias
-sa`SELECT ${u.email}`.text  // SELECT "u"."email" as "u_email"
+selectAs`SELECT ${users.email} FROM ${users}`.text
+// SELECT "u"."email" as "u_email" FROM "users" "u"
 ```
 
-### `groupBy` (alias: `g`), `having` (alias: `h`), `join` (alias: `j`), `orderBy` (alias: `o`) and `where` (alias: `w`)
+#### `where`, `join`, `orderBy`, `groupBy`, `having`
 
-These are all identical to `select`. They exist as semantic aliases so your query construction reads naturally - each tag signals which SQL clause it belongs to.
+The same tag as `select`, under the name of the clause you are writing, so a query reads the way it runs. Short forms: `w`, `j`, `o`, `g`, `h`.
 
 ```ts
-import { select, join, j, where, w, groupBy, g, having, h, orderBy, o, schema } from '@vanit-co/sql-ts'
+import { select, join, where, groupBy, having, orderBy } from '@vanit-co/sql-ts'
 
-const posts = schema({ table: 'posts', columns: ['id', 'user_id', 'title'] })
-const users = schema({ table: 'users', columns: ['id', 'email'] })
+const q = select`SELECT ${users.email}, COUNT(*) FROM ${posts}`
+  .append(join` JOIN ${users} ON ${users.id} = ${posts.user_id}`)
+  .append(where` WHERE ${posts.title} ILIKE ${'%sql%'}`)
+  .append(groupBy` GROUP BY ${users.email}`)
+  .append(having` HAVING COUNT(*) > ${1}`)
+  .append(orderBy` ORDER BY ${users.email}`)
 
-const q = select`SELECT ${posts.title}, ${users.email}`
-const fromClause = join` FROM ${posts}`
-const joinClause = join` JOIN ${users} ON ${posts.user_id} = ${users.id}`
-const whereClause = where` WHERE ${users.id} = ${99}`
-const groupClause = groupBy` GROUP BY ${posts.title}`
-const havingClause = having` HAVING COUNT(${posts.id}) > ${1}`
-const orderClause = orderBy` ORDER BY ${posts.title}`
+q.text
+// SELECT "u"."email", COUNT(*) FROM "posts" "p" JOIN "users" "u" ON "u"."id" = "p"."user_id"
+//   WHERE "p"."title" ILIKE $1 GROUP BY "u"."email" HAVING COUNT(*) > $2 ORDER BY "u"."email"   (wrapped)
+q.values  // ['%sql%', 1]
 ```
 
----
+### Column helpers: `all`, `pick` and `as`
 
-## Column helpers: `all` and `pick`
+#### `all(...tables)`
 
-Use these inside any template tag to expand multiple columns at once.
-
-### `all(...tables)`
-
-Expands every column from one or more schema tables.
+Expands every column of one or more tables, written the way the surrounding tag writes columns.
 
 ```ts
-import { select, selectAs, schema, all } from '@vanit-co/sql-ts'
+import { select, selectAs, all } from '@vanit-co/sql-ts'
 
-const users = schema({ table: 'users', columns: ['id', 'email'] })
-const posts = schema({ table: 'posts', columns: ['title', 'body'] })
-
-// Single table
 select`SELECT ${all(users)}`.text
-// SELECT "users"."id" ,"users"."email"
+// SELECT "u"."id" ,"u"."email" ,"u"."name"
 
-// Multiple tables
-select`SELECT ${all(users, posts)}`.text
-// SELECT "users"."id" ,"users"."email" ,"posts"."title" ,"posts"."body"
-
-// With selectAs for aliased columns
-selectAs`SELECT ${all(users)}`.text
-// SELECT "users"."id" as "users_id" ,"users"."email" as "users_email"
+selectAs`SELECT ${all(users, posts)}`.text
+// SELECT "u"."id" as "u_id" ,"u"."email" as "u_email" ,"u"."name" as "u_name"
+//   ,"p"."id" as "p_id" ,"p"."user_id" as "p_user_id" ,"p"."title" as "p_title"   (wrapped)
 ```
 
-### `pick(...columns)`
+#### `pick(...columns)`
 
-Expands a specific subset of columns from any tables.
+Expands only the columns you name, from any tables.
 
 ```ts
-import { select, selectAs, schema, pick } from '@vanit-co/sql-ts'
+import { selectAs, pick } from '@vanit-co/sql-ts'
 
-const users = schema({ table: 'users', columns: ['id', 'email', 'name'] })
-const posts = schema({ table: 'posts', columns: ['title', 'body'] })
-
-// Pick from one table
-select`SELECT ${pick(users.id, users.email)}`.text
-// SELECT "users"."id" ,"users"."email"
-
-// Pick from different tables
-select`SELECT ${pick(users.id, posts.title)}`.text
-// SELECT "users"."id" ,"posts"."title"
-
-// With selectAs
-selectAs`SELECT ${pick(users.id, users.email)}`.text
-// SELECT "users"."id" as "users_id" ,"users"."email" as "users_email"
+selectAs`SELECT ${pick(users.email, posts.title)}`.text
+// SELECT "u"."email" as "u_email" ,"p"."title" as "p_title"
 ```
 
-### `as(column)`
+#### `as(column)`
 
-Returns the aliased column name as a plain string - the same `prefix_name` string that `selectAs` writes into the SQL `AS` clause. Use this to read a column out of query results by its aliased key without repeating the string manually.
+The key `selectAs` gives a column in the result, so you read rows without spelling `'u_email'` by hand.
 
 ```ts
-import { schema, as, selectAs, all } from '@vanit-co/sql-ts'
+import { as } from '@vanit-co/sql-ts'
 
-const users = schema({ table: 'users', columns: ['id', 'email'] })
-const u = schema({ table: 'users', columns: ['id', 'email'], alias: 'u' })
+as(users.email)   // 'u_email'
+as(posts.title)   // 'p_title'
 
-as(users.id)     // 'users_id'
-as(users.email)  // 'users_email'
-
-as(u.id)         // 'u_id'
-as(u.email)      // 'u_email'
+const { rows } = await client.query(q)
+rows.map(row => row[as(users.email)])
 ```
 
-This is particularly useful when mapping over result rows:
+### Typed result rows
+
+Give `schema` a type record (note the extra `()`) and each query knows the shape of the rows it returns. This is opt-in: a plain `schema({...})` works exactly as before.
 
 ```ts
-const rows = await client.query(selectAs`SELECT ${all(users)} FROM ${users}`)
-
-rows.map(row => ({
-  id:    row[as(users.id)],    // row['users_id']
-  email: row[as(users.email)], // row['users_email']
-}))
-```
-
----
-
-## Typed result rows
-
-Pass a type record to `schema` (note the extra `()`) and the library can derive the row type of your queries. This is opt-in: plain `schema({...})` works exactly as before.
-
-```ts
-import { schema, selectAs, join, all, as, type SelectAsRow, type Row } from '@vanit-co/sql-ts'
+import { schema, selectAs, join, all, as, type RowOf } from '@vanit-co/sql-ts'
 
 const users = schema<{ id: number; email: string }>()({ table: 'users', columns: ['id', 'email'], alias: 'u' })
 const posts = schema<{ id: number; user_id: number; title: string | null }>()({ table: 'posts', columns: ['id', 'user_id', 'title'], alias: 'p' })
 
-// selectAs keys: alias_column
-type PostWithAuthor = SelectAsRow<typeof users | typeof posts>
-// { u_id: number; u_email: string; p_id: number; p_user_id: number; p_title: string | null }
-
 const q = selectAs`SELECT ${all(users, posts)} FROM ${posts}`
   .append(join` JOIN ${users} ON ${posts.user_id} = ${users.id}`)
 
-const { rows } = await pg.query<RowOf<typeof q>>(q)   // RowOf<typeof q> is PostWithAuthor
-rows[0][as(posts.title)]   // string | null, and as(posts.title) is typed as 'p_title'
+type Row = RowOf<typeof q>
+// { u_id: number; u_email: string; p_id: number; p_user_id: number; p_title: string | null }
+
+const { rows } = await pg.query<RowOf<typeof q>>(q)
+rows[0].p_title            // string | null
+rows[0][as(posts.title)]   // the same: as(posts.title) is typed as 'p_title'
 ```
 
-- `SelectAsRow<...>` takes tables or single columns (`typeof users.email | typeof posts.title`), matching `all(...)` and `pick(...)`.
-- `Row<typeof users>` gives bare column names (`{ id: number; email: string }`), matching `sql` / `select`.
+The examples in this section use these typed `users` and `posts`.
+
 - `columns` must be keys of the type record, so `columns: ['id', 'emial']` is a compile error.
-- `alias(users, 'author')` keeps the types and re-prefixes the keys (`author_id`, ...).
+- `alias(users, 'author')` keeps the types and renames the keys (`author_id`, ...).
+- You can name a row shape without a query: `SelectAsRow<typeof users | typeof posts.title>` gives `alias_column` keys, `Row<typeof users>` bare column names.
 
-### Inferred rows: `RowOf`
+#### What a query's row contains: `RowOf`
 
-A query carries the row it selects, so you don't have to name it. `RowOf<typeof q>` reads it, for the driver:
+`RowOf<typeof q>` is the row the query selects. Only some interpolations add to it, because the same column reads the same in a select list and in a `WHERE`:
+
+- `all(...)` and `pick(...)` of typed tables add their columns: `alias_column` under `selectAs`, the bare name under `sql` and `select`.
+- `expr<V>()(fragment, name)` adds `name: V` (see below).
+- Bare columns (`${users.id}`), tables, values and nested fragments add nothing. To select one column and have it typed, use `pick(users.id)`.
+- `append` and `concat` merge both sides, so a `WHERE` or `ORDER BY` appended to a select keeps its row.
 
 ```ts
-import { selectAs, select, where, all, pick, type RowOf } from '@vanit-co/sql-ts'
+import { select, selectAs, where, all, pick, type RowOf } from '@vanit-co/sql-ts'
 
 const q = selectAs`SELECT ${all(users)} FROM ${users}`
   .append(where` WHERE ${users.id} = ${7}`)
-type R = RowOf<typeof q>                // { u_id: number; u_email: string }
+type R = RowOf<typeof q>     // { u_id: number; u_email: string }
 
 const q2 = select`SELECT ${pick(users.email)} FROM ${users}`
-type R2 = RowOf<typeof q2>              // { email: string }
+type R2 = RowOf<typeof q2>   // { email: string }
 
 const { rows } = await pg.query<RowOf<typeof q>>(q)
-rows[0].u_email                          // string
-rows[0].u_name                           // compile error: not selected
+rows[0].u_email   // string
+rows[0].u_name    // compile error: the query doesn't select it
 ```
 
-Only some interpolations add to the row, because the same column reads the same in a select list and in a `WHERE`:
+An untyped table in `all(...)` or `pick(...)` leaves the row open (`Record<string, any>`), and so does a query nothing was inferred for, as before. `Result`, the type of any query, still accepts every typed one.
 
-- `all(...)` and `pick(...)` of typed tables add their columns: `alias_column` under `selectAs`, the bare name under `sql` and `select`.
-- `expr<V>()(fragment, name)` adds `name: V`, whatever the tag (see below).
-- Bare columns (`${users.id}`), tables, values and nested fragments add nothing. To select a single column and have it typed, use `pick(users.id)`.
-- `append` and `concat` merge both sides, so a `WHERE` or `ORDER BY` appended to a select keeps its row.
-- An untyped table in `all(...)` or `pick(...)` leaves the row open (`Record<string, any>`), and a query nothing was inferred for reads as `Record<string, any>`, as before. `Result` on its own is still the untyped result, and every typed one is assignable to it.
+#### Computed columns: `expr`
 
-### Computed columns: `expr`
-
-`expr<V>()(fragment, name)` renders `(<fragment>) as "name"` and types the column. It is curried like `schema<R>()`, so `V` is given and the name is inferred:
+`expr<V>()(fragment, name)` writes `(<fragment>) as "name"` and adds `name: V` to the row. It is curried like `schema<R>()`, so you give `V` and the name is inferred.
 
 ```ts
 import { selectAs, select, all, expr, type RowOf } from '@vanit-co/sql-ts'
@@ -444,15 +463,15 @@ const postCount = select`select count(*)::int from ${posts} where ${posts.user_i
 const q = selectAs`SELECT ${all(users)} ,${expr<number>()(postCount, 'post_count')} FROM ${users}`
 q.text
 // SELECT "u"."id" as "u_id" ,"u"."email" as "u_email"
-//   ,(select count(*)::int from "posts" "p" where "p"."user_id" = "u"."id") as "post_count" FROM "users" "u"
+//   ,(select count(*)::int from "posts" "p" where "p"."user_id" = "u"."id") as "post_count" FROM "users" "u"   (wrapped)
 type R = RowOf<typeof q>   // { u_id: number; u_email: string; post_count: number }
 ```
 
-`V` is what the driver hands back, which is not always what the SQL computes: node-postgres returns `count(*)` (a `bigint`) as a string, hence the `::int` above.
+`V` is what your driver hands back, which isn't always what the SQL computes: node-postgres returns `count(*)`, a `bigint`, as a string. Hence the `::int` above.
 
-### Generating the type records: `@vanit-co/sql-ts/generate`
+#### Generating the type records from your database
 
-The type records can be generated from the database, so they can't drift from the schema. The `generate` subpath has the introspection query and a function that turns its rows into a type. It imports no driver: you run the query with your own.
+Writing the type records by hand means keeping them in step with the database. The `@vanit-co/sql-ts/generate` entry point writes them for you: run its query with your own driver, and turn the rows into a type.
 
 ```ts
 import { writeFileSync } from 'node:fs'
@@ -477,87 +496,66 @@ import type { Rows } from './rows'
 const users = schema<Rows['users']>()({ table: 'users', columns: ['id', 'email', 'created_at'], alias: 'u' })
 ```
 
-- The types are what node-postgres returns with its default parsers, not what the column holds: `int8`, `numeric` and `money` are `string`, `date` and the timestamps are `Date`, `json`/`jsonb` are `unknown`. Arrays follow the same parsers (`numeric[]` is `number[]`), and an array node-postgres has no parser for, enum arrays included, comes back as its literal (`string`).
-- If you set your own parsers, or use another driver, say so with `types`, keyed by `udt_name` (`_name` for an array): `generate(rows, { types: { timestamptz: 'string', int8: 'number' } })`.
-- Nullable columns get `| null`, enums become a union of their labels, a domain is read as its base type, and a table is keyed `schema.table` only when more than one schema is read. `typeName` renames the type (`Rows` by default).
-- Tables and views are read; materialized views aren't in `information_schema`, so they aren't.
+- The types are what node-postgres returns with its default parsers, which isn't always what the column holds: `int8`, `numeric` and `money` arrive as `string`, `date` and the timestamps as `Date`, `json`/`jsonb` as `unknown`. Arrays follow the same parsers (`numeric[]` arrives as `number[]`), and an array node-postgres has no parser for, enum arrays included, arrives as its text (`string`).
+- If you set your own parsers, or use another driver, override by type name (`udt_name`, with a leading `_` for an array): `generate(rows, { types: { timestamptz: 'string', int8: 'number' } })`.
+- Nullable columns get `| null`, enums become a union of their labels, and a domain is read as its base type. A table is keyed `schema.table` only when you read more than one schema, and `typeName` renames the type (`Rows` by default).
+- Tables and views are read. Materialized views aren't in `information_schema`, so they aren't.
 
----
+### Statement builders: `insert`, `update` and `updateAs`
 
-## Statement builders: `insert`, `update` and `updateAs`
+#### `insert(table, ...rows)`
 
-### `insert(table, ...rows)`
-
-Builds a parameterised `INSERT` statement. Accepts one or more row objects. Column names from the first row are used; table and column names are properly quoted identifiers (never bind params).
+Builds an `INSERT` from one or more row objects. The columns come from the first row.
 
 ```ts
-import { schema, insert, raw } from '@vanit-co/sql-ts'
+import { insert, raw } from '@vanit-co/sql-ts'
 
-const users = schema({ table: 'users', columns: ['id', 'email'] })
+insert(users, { id: 1, email: 'alice@example.com' }).text
+// insert into "users" ("id" ,"email") values ($1 ,$2)
 
-// Single row
-const q1 = insert(users, { id: 1, email: 'alice@example.com' })
-q1.text    // insert into "users" ("id" ,"email") values ($1 ,$2)
-q1.values  // [1, 'alice@example.com']
+const many = insert(users, { id: 1, email: 'alice@example.com' }, { id: 2, email: 'bob@example.com' })
+many.text    // insert into "users" ("id" ,"email") values ($1 ,$2) ,($3 ,$4)
+many.values  // [1, 'alice@example.com', 2, 'bob@example.com']
 
-// Multiple rows
-const q2 = insert(users,
-  { id: 1, email: 'alice@example.com' },
-  { id: 2, email: 'bob@example.com' }
-)
-q2.text    // insert into "users" ("id" ,"email") values ($1 ,$2) ,($3 ,$4)
-q2.values  // [1, 'alice@example.com', 2, 'bob@example.com']
-
-// Raw SQL expressions instead of bind params
-const q3 = insert(users, { id: raw("nextval('users_id_seq')"), email: 'alice@example.com' })
-q3.text    // insert into "users" ("id" ,"email") values (nextval('users_id_seq') ,$1)
-q3.values  // ['alice@example.com']
+// raw SQL instead of a bound value
+const q = insert(users, { id: raw("nextval('users_id_seq')"), email: 'alice@example.com' })
+q.text    // insert into "users" ("id" ,"email") values (nextval('users_id_seq') ,$1)
+q.values  // ['alice@example.com']
 ```
 
-Column objects used as values are resolved to quoted identifiers rather than bound. They render unprefixed, since the statement has no alias in scope. Referencing a column inside `values (...)` is only accepted by MySQL; PostgreSQL and SQLite reject it.
+A column used as a value is written as its name rather than bound. Inside `values (...)` only MySQL accepts that; PostgreSQL and SQLite reject it.
 
-### `update(table, colsVals)`
+#### `update(table, colsVals)`
 
-Builds a parameterised `UPDATE ... SET ...` statement (without a `WHERE` clause - compose that separately using `concat`). The table is written without its alias, so build the `WHERE` with the `sql` tag; to use the `where` tag, use [`updateAs`](#updateastable-colsvals).
+Builds `UPDATE ... SET ...`; you append the `WHERE`. The table is written without its alias, so build that `WHERE` with the `sql` tag, or use [`updateAs`](#updateastable-colsvals) to use the `where` tag.
 
 ```ts
-import { schema, update, raw } from '@vanit-co/sql-ts'
+import { update, sql, raw } from '@vanit-co/sql-ts'
 
-const users = schema({ table: 'users', columns: ['id', 'email'] })
+const q = update(users, { email: 'new@example.com' }).append(sql` WHERE ${users.id} = ${7}`)
+q.text    // update "users" set "email" = $1 WHERE "id" = $2
+q.values  // ['new@example.com', 7]
 
-const q = update(users, { email: 'new@example.com' })
-q.text    // update "users" set "email" = $1
-q.values  // ['new@example.com']
+update(users, { id: raw('id + 1'), email: null }).text
+// update "users" set "id" = id + 1 ,"email" = $1        (values: [null])
 
-// Multiple columns
-const q2 = update(users, { id: 99, email: 'updated@example.com' })
-q2.text    // update "users" set "id" = $1 ,"email" = $2
-q2.values  // [99, 'updated@example.com']
-
-// Raw SQL expressions instead of bind params
-const q3 = update(users, { id: raw('id + 1'), email: 'updated@example.com' })
-q3.text    // update "users" set "id" = id + 1 ,"email" = $1
-q3.values  // ['updated@example.com']
-
-// Column objects as values, resolved to quoted identifiers
-const q4 = update(users, { email: users.id })
-q4.text    // update "users" set "email" = "id"
-q4.values  // []
+update(users, { email: users.id }).text
+// update "users" set "email" = "id"                     (a column as the value)
 ```
 
-### `updateAs(table, colsVals)`
+`undefined` values are left out of the `SET`, and `null` is bound, setting the column to `NULL`.
 
-Same as `update`, but the table carries its alias, so a `WHERE` built with the `where` tag (whose columns are qualified with the alias) resolves against it. Everything else (`raw`, column values, `null` bound, `undefined` dropped) works as in `update`.
+#### `updateAs(table, colsVals)`
+
+The same as `update`, but the table carries its alias, so a `WHERE` built with the `where` tag resolves against it.
 
 ```ts
-import { schema, updateAs, where } from '@vanit-co/sql-ts'
-
-const users = schema({ table: 'users', columns: ['id', 'email'], alias: 'u' })
+import { updateAs, where } from '@vanit-co/sql-ts'
 
 const q = updateAs(users, { email: 'new@example.com' })
-  .append(where` where ${users.id} = ${42}`)
-q.text    // update "users" as "u" set "email" = $1 where "u"."id" = $2
-q.sql     // update `users` as `u` set `email` = ? where `u`.`id` = ?
+  .append(where` WHERE ${users.id} = ${42}`)
+q.text    // update "users" as "u" set "email" = $1 WHERE "u"."id" = $2
+q.sql     // update `users` as `u` set `email` = ? WHERE `u`.`id` = ?
 q.values  // ['new@example.com', 42]
 ```
 
@@ -566,79 +564,88 @@ q.values  // ['new@example.com', 42]
 - A table without an alias uses its name: `update "users" as "users"`.
 - `RETURNING` can name the alias in PostgreSQL (`returning "u"."id"`). SQLite only takes bare column names there, so for SQLite build it with the `sql` tag.
 
----
+### Composing queries: `append`, `concat` and `empty`
 
-## Composing queries (functional by design): `concat` and `empty`
+Queries never change once built: `append` returns a new one. That makes them safe to share. A base query can be extended in different ways without one use leaking into another.
 
-Every tag and statement builder returns an immutable value, and fragments form a monoid: `concat` is associative and `empty` is its identity. Query building becomes ordinary data transformation, so it works with `reduce`, `pipe` (ramda, Effect, fp-ts) or plain `.append` chains.
+#### `append` and `concat`
 
-A fragment can also be interpolated into a tag, and it is spliced in: its text keeps what its own tag rendered, and its values are numbered among the outer ones.
+`q.append(fragment)` adds a fragment at the end. `concat(fragment)(q)` does the same as a curried function, which fits `pipe`.
 
 ```ts
+import { select, where, concat } from '@vanit-co/sql-ts'
+
+const base = select`SELECT ${users.id} FROM ${users}`
+
+base.append(where` WHERE ${users.id} = ${5}`).text
+// SELECT "u"."id" FROM "users" "u" WHERE "u"."id" = $1
+
+concat(where` WHERE ${users.id} = ${5}`)(base).text
+// the same
+```
+
+#### `empty`
+
+The fragment that adds nothing: the "no filter" branch of a condition, and the starting value when you build a query from a list.
+
+```ts
+import { selectAs, join, where, concat, empty, all } from '@vanit-co/sql-ts'
+
+type Filters = { userId?: number; titleLike?: string }
+
+const buildPostsQuery = ({ userId, titleLike }: Filters) =>
+  [
+    selectAs`SELECT ${all(users, posts)} FROM ${posts}`,
+    join` JOIN ${users} ON ${posts.user_id} = ${users.id}`,
+    where` WHERE true`,
+    userId ? where` AND ${users.id} = ${userId}` : empty,
+    titleLike ? where` AND ${posts.title} LIKE ${titleLike}` : empty,
+  ].reduce((query, clause) => concat(clause)(query), empty)
+
+const q = buildPostsQuery({ userId: 7, titleLike: '%TypeScript%' })
+q.text
+// SELECT "u"."id" as "u_id" ,"u"."email" as "u_email" ,"u"."name" as "u_name"
+//   ,"p"."id" as "p_id" ,"p"."user_id" as "p_user_id" ,"p"."title" as "p_title"
+//   FROM "posts" "p" JOIN "users" "u" ON "p"."user_id" = "u"."id"
+//   WHERE true AND "u"."id" = $1 AND "p"."title" LIKE $2   (wrapped)
+q.values // [7, '%TypeScript%']
+```
+
+In math terms, queries form a monoid: `concat` is associative and `empty` is its identity. In practice it means any way of combining fragments (`reduce`, `pipe`, `.append` chains) gives the same query.
+
+#### Fragments inside fragments
+
+A fragment can be interpolated into another tag. It is spliced in: its text keeps what its own tag wrote, and its values are numbered among the outer ones. Handy for a condition you reuse.
+
+```ts
+import { select, where } from '@vanit-co/sql-ts'
+
 const byEmail = where`${users.email} = ${'a@b.com'}`
+
 const q = select`SELECT ${users.id} FROM ${users} WHERE ${byEmail} AND ${users.id} > ${10}`
 q.text    // SELECT "u"."id" FROM "users" "u" WHERE "u"."email" = $1 AND "u"."id" > $2
 q.values  // ['a@b.com', 10]
 ```
 
-### `concat`
+#### With `pipe`
 
-Joins two `Fragment` objects into one. `concat` is curried - `concat(right)(left)` appends `right` after `left`.
-
-```ts
-import { select, where, concat, schema } from '@vanit-co/sql-ts'
-
-const users = schema({ table: 'users', columns: ['id', 'email'] })
-
-const base   = select`SELECT ${users.id} FROM ${users}`
-const clause = where`WHERE ${users.id} = ${5}`
-
-const full = concat(clause)(base)
-full.text    // SELECT "users"."id" FROM "users" "users" WHERE "users"."id" = $1
-full.values  // [5]
-```
-
-You can also use the `.append` method on a `Result`:
-
-```ts
-const full = base.append(where`WHERE ${users.id} = ${5}`)
-```
-
-
-**Composing queries with `pipe`**
-
-Because `concat` is curried, it fits naturally into a `pipe`. Each `concat(fragment)` call becomes one step in the pipeline, appending a fragment to the result of the previous step.
-
-Using **ramda** (`npm install ramda`, not needed by this package itself):
+Because `concat` is curried, each `concat(fragment)` is one step of a pipeline. With **ramda** (installed separately; sql-ts doesn't need it):
 
 ```ts
 import { pipe } from 'ramda'
-import { schema, selectAs, join, where, concat, all } from '@vanit-co/sql-ts'
-
-const users = schema({ table: 'users', columns: ['id', 'email'], alias: 'u' })
-const posts = schema({ table: 'posts', columns: ['id', 'user_id', 'title'], alias: 'p' })
+import { selectAs, join, where, concat, all } from '@vanit-co/sql-ts'
 
 const buildQuery = (userId: number) =>
   pipe(
     concat(join` JOIN ${users} ON ${posts.user_id} = ${users.id}`),
     concat(where` WHERE ${users.id} = ${userId}`)
   )(selectAs`SELECT ${all(users, posts)} FROM ${posts}`)
-
-const q = buildQuery(42)
-q.text
-// SELECT "u"."id" as "u_id" ,"u"."email" as "u_email"
-//        ,"p"."id" as "p_id" ,"p"."user_id" as "p_user_id" ,"p"."title" as "p_title"
-// FROM "posts" "p"
-//   JOIN "users" "u" ON "p"."user_id" = "u"."id"
-//  WHERE "u"."id" = $1
-q.values // [42]
 ```
 
-Using **Effect** (`pipe` is data-first, which many find more readable):
+Or with **Effect**, whose `pipe` takes the value first:
 
 ```ts
 import { pipe } from 'effect'
-import { schema, selectAs, join, where, concat, all } from '@vanit-co/sql-ts'
 
 const q = pipe(
   selectAs`SELECT ${all(users, posts)} FROM ${posts}`,
@@ -647,48 +654,7 @@ const q = pipe(
 )
 ```
 
-### `empty`
-
-An empty fragment. Acts as the identity element for `concat` - useful as the starting value when accumulating fragments conditionally.
-
-```ts
-import { pipe, reduce } from 'ramda'
-import { schema, select, join, where, concat, empty, all } from '@vanit-co/sql-ts'
-
-const users = schema({ table: 'users', columns: ['id', 'email'], alias: 'u' })
-const posts = schema({ table: 'posts', columns: ['id', 'user_id', 'title'], alias: 'p' })
-
-type Filters = { userId?: number; titleLike?: string }
-
-const buildPostsQuery = ({ userId, titleLike }: Filters) => {
-  const clauses = [
-    select`SELECT ${all(users, posts)} FROM ${posts}`,
-    join` JOIN ${users} ON ${posts.user_id} = ${users.id}`,
-    userId ? where` WHERE ${users.id} = ${userId}` : empty,
-    titleLike ? where` AND ${posts.title} LIKE ${titleLike}` : empty,
-  ]
-
-  return reduce(
-    (acc, clause) => concat(clause)(acc),
-    empty,
-    clauses
-  )
-}
-
-const q = buildPostsQuery({ userId: 7, titleLike: '%TypeScript%' })
-q.text
-// SELECT "u"."id" as "u_id" ,"u"."email" as "u_email"
-//        ,"p"."id" as "p_id" ,"p"."user_id" as "p_user_id" ,"p"."title" as "p_title"
-// FROM "posts" "p"
-//   JOIN "users" "u" ON "p"."user_id" = "u"."id"
-//  WHERE "u"."id" = $1
-//    AND "p"."title" LIKE $2
-q.values // [7, '%TypeScript%']
-```
-
----
-
-## Arrays and `IN` lists
+### Arrays and `IN` lists
 
 An array is bound as a single parameter, which is what the drivers expect:
 
@@ -709,59 +675,110 @@ sql`WHERE ${users.id} IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`.
 // WHERE `id` IN (SELECT value FROM json_each(?))   values: ['[1,2,3]']
 ```
 
----
+### Raw SQL: `raw`
 
-## Dialect functions: `toMysql` and `toPostgres`
-
-Convert any `Fragment` directly to a dialect-specific result. The template tags already expose `.sql` and `.text` on their return value, but you can call these directly when working with raw fragments.
-
-```ts
-import { toMysql, toPostgres } from '@vanit-co/sql-ts'
-
-const result = toPostgres(someFragment)
-// { text: 'SELECT ... WHERE id = $1', values: [42] }
-
-const mysqlResult = toMysql(someFragment)
-// { sql: 'SELECT ... WHERE id = ?', values: [42] }
-```
-
----
-
-## Escaping and raw SQL: `raw`
-
-By default, every interpolated value is treated as a bind parameter. Use `raw` to inject an unescaped SQL snippet directly into the query string. **Only use `raw` with trusted, static strings.**
+`raw` puts a piece of SQL text in exactly as written, never bound. It is how you write what a value can't be: a function call, a sequence, an expression. **Only pass it strings you wrote yourself, never user input.**
 
 ```ts
 import { sql, raw } from '@vanit-co/sql-ts'
 
-const q = sql`SELECT ${raw('COUNT(*)')} AS total FROM users`
-q.text    // SELECT COUNT(*) AS total FROM users
+const q = sql`SELECT ${raw('COUNT(*)')} AS total FROM ${users}`
+q.text    // SELECT COUNT(*) AS total FROM "users"
 q.values  // []
 ```
 
-`raw` works anywhere a value is accepted, including the column values passed to `insert`, `update` and `updateAs`.
+`raw` works anywhere a value does, including the values you pass to `insert`, `update` and `updateAs`.
+
+### Prepared statements: `preparedStatementName`
+
+Gives a query a name, for node-postgres' named prepared statements (`{ name, text, values }`). It returns a new query and leaves the original alone.
+
+```ts
+import { sql, all, preparedStatementName } from '@vanit-co/sql-ts'
+
+const q = preparedStatementName(sql`SELECT ${all(users)} FROM ${users} WHERE ${users.id} = ${1}`, 'get-user-by-id')
+q.name    // 'get-user-by-id'
+q.text    // SELECT "id" ,"email" ,"name" FROM "users" WHERE "id" = $1
+q.values  // [1]
+
+await client.query(q)
+```
+
+### Dialect functions: `toPostgres` and `toMysql`
+
+`.text` and `.sql` are these two functions. Call them directly if you hold a bare `Fragment` (`{ strings, binds }`) rather than a query.
+
+```ts
+import { sql, toPostgres, toMysql } from '@vanit-co/sql-ts'
+
+const f = sql`SELECT ${users.id} FROM ${users} WHERE ${users.id} = ${42}`
+
+toPostgres(f)  // { text: 'SELECT "id" FROM "users" WHERE "id" = $1', values: [42] }
+toMysql(f)     // { sql: 'SELECT `id` FROM `users` WHERE `id` = ?', values: [42] }
+```
 
 ---
 
-## Prepared statements: `preparedStatementName`
+## Safety
 
-Attach a name to a `Result` for use with named prepared statements (e.g., `pg`'s `{ name, text, values }` query format).
+sql-ts is built so that the easy way to write a query is also the safe way:
+
+- **Values are always bound.** Anything you interpolate that isn't a schema table, a column, a helper or another query is sent as a parameter, never as SQL text. A malicious string stays a string.
+- **Names are quoted and escaped.** Table and column names come from your schema, and quotes inside them are doubled, so even an odd name can't end the identifier early.
+- **`raw` is the only door for text.** It is the one way to put text into the SQL itself, and it is meant for strings you wrote, never for user input.
 
 ```ts
-import { sql, preparedStatementName } from '@vanit-co/sql-ts'
+const name = "'; DROP TABLE users; --"
 
-const q = sql`SELECT * FROM ${users} WHERE id = ${1}`
-const named = preparedStatementName(q, 'get-user-by-id')
-
-named.name   // 'get-user-by-id'
-named.text   // SELECT * FROM users WHERE id = $1
-named.values // [1]
-
-// Pass to pg:
-await client.query(named)
+const q = sql`SELECT ${users.id} FROM ${users} WHERE ${users.email} = ${name}`
+q.text    // SELECT "id" FROM "users" WHERE "email" = $1
+q.values  // ["'; DROP TABLE users; --"]   (just a value)
 ```
 
-`preparedStatementName` does not mutate the original result - it returns a new object.
+---
+
+## Common pitfalls
+
+**Start every appended fragment with a space.** `append` joins the text as-is, so a missing space glues words together:
+
+```ts
+select`SELECT ${users.id} FROM ${users}`.append(where`WHERE ${users.id} = ${1}`).text
+// SELECT "u"."id" FROM "users" "u"WHERE "u"."id" = $1          ← broken
+
+select`SELECT ${users.id} FROM ${users}`.append(where` WHERE ${users.id} = ${1}`).text
+// SELECT "u"."id" FROM "users" "u" WHERE "u"."id" = $1         ← fine
+```
+
+**Use `selectAs` for the select list only.** It names every column it writes, so in an `ORDER BY` or a `WHERE` the `as` is a syntax error. Append the rest with `orderBy`, `where` and friends:
+
+```ts
+selectAs`SELECT ${all(users)} FROM ${users} ORDER BY ${users.id}`.text
+// ... ORDER BY "u"."id" as "u_id"            ← broken
+
+selectAs`SELECT ${all(users)} FROM ${users}`.append(orderBy` ORDER BY ${users.id}`).text
+// ... ORDER BY "u"."id"                      ← fine
+```
+
+**After `update`, build the `WHERE` with `sql`, or use `updateAs`.** `update` writes the table without its alias, so the `where` tag's `"u"."id"` refers to nothing:
+
+```ts
+update(users, { name: 'Ada' }).append(where` WHERE ${users.id} = ${1}`).text
+// update "users" set "name" = $1 WHERE "u"."id" = $2                ← broken
+
+update(users, { name: 'Ada' }).append(sql` WHERE ${users.id} = ${1}`).text
+// update "users" set "name" = $1 WHERE "id" = $2                    ← fine
+
+updateAs(users, { name: 'Ada' }).append(where` WHERE ${users.id} = ${1}`).text
+// update "users" as "u" set "name" = $1 WHERE "u"."id" = $2         ← fine
+```
+
+**node-postgres returns big numbers as strings.** `bigint` (including `count(*)`) and `numeric` columns arrive as strings, so they can't lose precision. Cast in SQL (`count(*)::int`) or convert in code.
+
+**With SQLite, use `.sql` and keep `RETURNING` unqualified.** SQLite reads `$1` as a named parameter, so `.text` leaves the values unbound. And its `RETURNING` only takes bare column names, so build it with the `sql` tag.
+
+**`undefined` and `null` are not the same.** An `undefined` interpolation, or an `undefined` column in `insert`/`update`, is left out. `null` is bound and becomes `NULL`.
+
+**Arrays bind as one parameter.** In PostgreSQL write `= ANY(${ids})`, not `IN (${ids})`. See [Arrays and `IN` lists](#arrays-and-in-lists).
 
 ---
 

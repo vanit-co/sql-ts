@@ -1,9 +1,28 @@
 import typescript from '@rollup/plugin-typescript'
 import { dts } from 'rollup-plugin-dts'
 
-// the package root and the `./generate` subpath. generate imports nothing from
-// the rest, so each entry builds to one file with no shared chunk
-const input = { index: './src/index.ts' ,generate: './src/generate.ts' }
+// the package root and the `./generate` and `./pg` subpaths. generate imports
+// nothing from the rest, and pg only types, so each entry builds to one
+// JavaScript file with no shared chunk
+const input = { index: './src/index.ts' ,generate: './src/generate.ts' ,pg: './src/pg.ts' }
+
+// pg's types name Result and RowOf, whose row brands are unique symbols: a
+// second copy bundled into pg.d.ts would carry other symbols, and RowOf would
+// no longer read the row of a query built with the package root. So they stay
+// imports, of the root's own declarations, in the format each one is for
+const fromIndex = id => /(^|[\\/])(result|row)$/.test(id)
+
+// one config with both outputs, so tsc's pg.d.ts is read once, before the
+// first output overwrites it
+const pgTypes = {
+  input: { pg: './dist/pg.d.ts' },
+  external: fromIndex,
+  output: [
+    { dir: './dist', entryFileNames: '[name].d.ts', format: 'es', paths: id => fromIndex(id) ? './index.js' : id },
+    { dir: './dist', entryFileNames: '[name].d.mts', format: 'es', paths: id => fromIndex(id) ? './index.mjs' : id },
+  ],
+  plugins: [dts()]
+}
 
 const config = [
   {
@@ -22,6 +41,7 @@ const config = [
     ],
     plugins: [dts()]
   }
+  ,pgTypes
 ]
 
 export default config

@@ -27,12 +27,25 @@
         "default": "./dist/generate.js"
       }
     },
+    "./pg": {
+      "import": {
+        "types": "./dist/pg.d.mts",
+        "default": "./dist/pg.mjs"
+      },
+      "require": {
+        "types": "./dist/pg.d.ts",
+        "default": "./dist/pg.js"
+      }
+    },
     "./package.json": "./package.json"
   },
   "typesVersions": {
     "*": {
       "generate": [
         "./dist/generate.d.ts"
+      ],
+      "pg": [
+        "./dist/pg.d.ts"
       ]
     }
   },
@@ -50,6 +63,12 @@
     "dist/generate.mjs.map",
     "dist/generate.d.ts",
     "dist/generate.d.mts",
+    "dist/pg.js",
+    "dist/pg.js.map",
+    "dist/pg.mjs",
+    "dist/pg.mjs.map",
+    "dist/pg.d.ts",
+    "dist/pg.d.mts",
     "README.md",
     "LICENSE",
     "CHANGELOG.md"
@@ -63,6 +82,7 @@
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.5",
     "@rollup/plugin-typescript": "^12.3.0",
+    "@types/pg": "^8.23.1",
     "publint": "^0.3.25",
     "rollup": "^4.60.0",
     "rollup-plugin-dts": "^6.4.1",

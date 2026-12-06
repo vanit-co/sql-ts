@@ -9,6 +9,8 @@ import {
   rename, nullable, and, or, joinWith,
   preparedStatementName, toPostgres, toMysql,
 } from '../src/index'
+import { query } from '../src/pg'
+import { generate } from '../src/generate'
 
 describe('In 30 seconds', () => {
   const users = schema({ table: 'users', columns: ['id', 'email'], alias: 'u' })
@@ -235,6 +237,35 @@ describe('Reference', () => {
         'SELECT "p"."id" as "p_id" ,"p"."user_id" as "p_user_id" ,"p"."title" as "p_title" ,"u"."id" as "u_id" ,"u"."email" as "u_email"'
         + ' FROM "posts" "p" LEFT JOIN "users" "u" ON "u"."id" = "p"."user_id"'
       )
+    })
+
+    it('query hands the query to the client unchanged', async () => {
+      const seen: Array<unknown> = []
+      const pool = { query: (q: { text: string; values: Array<any> }) => (seen.push(q.text), Promise.resolve({ rows: [], rowCount: 0 })) }
+      const q = selectAs`SELECT ${all(users)} FROM ${users}`.append(where` WHERE ${users.id} = ${7}`)
+      expect(await query(pool)(q)).toEqual({ rows: [], rowCount: 0 })
+      expect(seen).toEqual(['SELECT "u"."id" as "u_id" ,"u"."email" as "u_email" FROM "users" "u" WHERE "u"."id" = $1'])
+    })
+
+    it('generate with inserts and columns', () => {
+      const base = { table_schema: 'public', table_name: 'users', data_type: 'x', enum_labels: null, is_identity: 'NO', identity_generation: null, is_generated: 'NEVER', is_updatable: 'YES' }
+      const text = generate([
+        { ...base, column_name: 'id', ordinal_position: 1, is_nullable: 'NO', udt_name: 'int4', column_default: null, is_identity: 'YES', identity_generation: 'ALWAYS' }
+        , { ...base, column_name: 'email', ordinal_position: 2, is_nullable: 'NO', udt_name: 'text', column_default: null }
+        , { ...base, column_name: 'created_at', ordinal_position: 3, is_nullable: 'NO', udt_name: 'timestamptz', column_default: 'now()' }
+      ], { inserts: true, columns: true })
+      expect(text).toContain([
+        'export type Inserts = {'
+        , '  users: {'
+        , '    email: string'
+        , '    created_at?: Date | string'
+        , '  }'
+        , '}'
+        , ''
+        , 'export const columns = {'
+        , '  users: ["id", "email", "created_at"],'
+        , '} as const'
+      ].join('\n'))
     })
   })
 

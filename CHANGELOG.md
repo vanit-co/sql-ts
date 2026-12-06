@@ -16,6 +16,24 @@ All notable changes to this project are documented here. The format follows
   combinators that leave out the parts that are off (`undefined`, `empty`, or a
   group with nothing in it). `and` and `or` wrap each condition and the group.
   With nothing present, they render `true` and `false`.
+- `@vanit-co/sql-ts/pg`: `query(client)(q)` runs a query on node-postgres and
+  returns `{ rows, rowCount }` with `rows` typed `RowOf<typeof q>`. pg's own
+  `query` can't read the row off the query, so it returns `any`. The client is
+  typed structurally: any `Pool`, `Client` or `PoolClient` fits, with no
+  dependency on `pg`.
+- Typed writes: `schema<R, W>()` takes what an insert into the table takes as a
+  second type. With it, `insert` requires the columns `W` requires, `insert`
+  and `update` check each value against its column's write type (or `raw`, or
+  another column), and a column `W` doesn't have can't be named. Without `W`,
+  nothing changes.
+- `generate`: `inserts: true` also writes `Inserts`. It holds what an insert
+  takes, per table: required, optional or left out by nullability, default,
+  identity and generation, and typed by what node-postgres sends. `writeTypes`
+  overrides by `udt_name` and `insertTypeName` renames the type.
+  `columns: true` writes every table's column names, for `schema`'s `columns`.
+- `postgresColumns` also reads `column_default`, `is_identity`,
+  `identity_generation`, `is_generated` and `is_updatable`, which `inserts`
+  needs. The new fields of `ColumnInfo` are optional.
 
 ### Changed
 - `update` and `updateAs` throw when no column is left to set (every value

@@ -119,6 +119,10 @@ Hand the query to your driver. sql-ts never opens a connection.
 // node-postgres: reads .text and .values
 const { rows } = await client.query(q)
 
+// node-postgres, with the rows typed as the query selects them (see Typed result rows)
+import { query } from '@vanit-co/sql-ts/pg'
+const { rows } = await query(client)(q)
+
 // mysql2: reads .sql and .values
 const [rows] = await connection.query(q)
 
@@ -454,6 +458,22 @@ rows[0].u_name    // compile error: the query doesn't select it
 
 An untyped table in `all(...)` or `pick(...)` leaves the row open (`Record<string, any>`), and so does a query nothing was inferred for, as before. `Result`, the type of any query, still accepts every typed one.
 
+#### Running it typed on node-postgres: `query`
+
+`pg.query<RowOf<typeof q>>(q)` works, but only where you write the type argument. Leave it out, and node-postgres hands back `any` rows however well `q` is typed: its `query` cannot read the row off the query. The `@vanit-co/sql-ts/pg` entry point does that for you.
+
+```ts
+import { query } from '@vanit-co/sql-ts/pg'
+
+const { rows, rowCount } = await query(pool)(q)
+rows[0].u_email   // string
+rows[0].u_name    // compile error: the query doesn't select it
+```
+
+- It takes any client with node-postgres' `query`: a `Pool`, a `Client`, a `PoolClient`, or a union of them. sql-ts still doesn't depend on `pg`.
+- It hands the query to the client unchanged and returns `{ rows, rowCount }`, with `rows` typed `RowOf<typeof q>`.
+- A query nothing was inferred for still reads as `Record<string, any>`, so moving from `client.query(q)` to `query(client)(q)` never stops a key from being readable. It only types the keys it knows.
+
 #### Computed columns: `expr`
 
 `expr<V>()(fragment, name)` writes `(<fragment>) as "name"` and adds `name: V` to the row. It is curried like `schema<R>()`, so you give `V` and the name is inferred.
@@ -535,6 +555,45 @@ const users = schema<Rows['users']>()({ table: 'users', columns: ['id', 'email',
 - Nullable columns get `| null`, enums become a union of their labels, and a domain is read as its base type. A table is keyed `schema.table` only when you read more than one schema, and `typeName` renames the type (`Rows` by default).
 - Tables and views are read. Materialized views aren't in `information_schema`, so they aren't.
 
+Two options write more from the same rows:
+
+```ts
+writeFileSync('src/db/rows.ts', generate(rows, { inserts: true, columns: true }))
+```
+
+```ts
+// src/db/rows.ts, generated
+export type Rows = { ... }   // as above
+
+export type Inserts = {
+  users: {
+    email: string
+    created_at?: Date | string
+  }
+}
+
+export const columns = {
+  users: ["id", "email", "created_at"],
+} as const
+
+// your schema file
+import { columns, type Inserts, type Rows } from './rows'
+const users = schema<Rows['users'], Inserts['users']>()({ table: 'users', columns: columns.users, alias: 'u' })
+```
+
+- **`inserts`** writes what an insert takes, per table, and `schema<R, W>()` takes it as its second type, so that [`insert` and `update` check their values](#typed-writes). In the example, `id` is `generated always as identity`, so an insert can't name it, and `created_at` has a default, so an insert may leave it out.
+  - **Required:** a `not null` column with no default.
+  - **Optional (`?`):** a nullable column, one with a default, or a `by default` identity.
+  - **Left out:** a generated column, an `always` identity, and a column of a view that can't be written. A table with nothing left is left out too.
+  - **Types are what node-postgres sends,** which is wider than what it reads back:
+    - `int8` takes `number | string | bigint`; `numeric` and `money` take `number | string`.
+    - Dates and timestamps take `Date | string`; `json`/`jsonb` take `unknown`.
+    - An array takes its element's type in an `Array`, and an enum takes its labels.
+    - Anything else takes its text, as `string`.
+    - `writeTypes` overrides by `udt_name`, as `types` does for reads.
+  - `insertTypeName` renames the type (`Inserts` by default). `inserts` needs the rows of this version's `postgresColumns`, which reads defaults and identities, and throws on rows from an older one.
+- **`columns`** writes every table's column names, in order, so a column added to the database reaches `all(...)` without anyone touching the list. `columnsName` renames the constant.
+
 ### Statement builders: `insert`, `update` and `updateAs`
 
 #### `insert(table, ...rows)`
@@ -597,6 +656,30 @@ q.values  // ['new@example.com', 42]
 - `as` is written out because SQLite only accepts the alias with it. PostgreSQL and MySQL accept it either way.
 - A table without an alias uses its name: `update "users" as "users"`.
 - `RETURNING` can name the alias in PostgreSQL (`returning "u"."id"`). SQLite only takes bare column names there, so for SQLite build it with the `sql` tag.
+
+#### Typed writes
+
+By default, `insert` and `update` check column names but accept any value. Give a table its write type as `schema`'s second type, as [`generate`'s `inserts`](#generating-the-type-records-from-your-database) writes it, and they check the values too:
+
+```ts
+import { schema, insert, update, raw } from '@vanit-co/sql-ts'
+import type { Inserts, Rows } from './rows'
+
+// Inserts['users'] is { email: string; name?: string | null; created_at?: Date | string }
+const users = schema<Rows['users'], Inserts['users']>()({ table: 'users', columns: ['id', 'email', 'name', 'created_at'], alias: 'u' })
+
+insert(users, { email: 'ada@example.com', created_at: raw('now()') })   // fine
+insert(users, { name: 'Ada' })                        // compile error: email is required
+insert(users, { id: 1, email: 'ada@example.com' })    // compile error: id is generated always
+update(users, { email: null })                        // compile error: email is not null
+update(users, { name: null })                         // fine: name is nullable
+```
+
+- **`insert`** requires every column the write type requires, and lets the others be left out.
+- **`update`** lets any column be left out.
+- **Values:** each value has to be of its column's write type, a `raw(...)`, or another column. `null` goes only where the column is nullable.
+- **Columns:** a column the write type doesn't have, such as a generated one, can't be named.
+- Without a write type, `schema<R>()` and plain `schema({...})` accept any value, as before. You can opt in one table at a time.
 
 ### Composing queries: `append`, `concat` and `empty`
 

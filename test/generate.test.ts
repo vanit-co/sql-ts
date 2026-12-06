@@ -142,9 +142,139 @@ describe('generate', () => {
   })
 })
 
+// a column as the current postgresColumns reads it, for inserts
+const writable = (c: Partial<ColumnInfo> & Pick<ColumnInfo, 'table_name' | 'column_name' | 'udt_name'>): ColumnInfo =>
+  column({ column_default: null, is_identity: 'NO', identity_generation: null, is_generated: 'NEVER', is_updatable: 'YES', ...c })
+
+const inserts = (text: string) => text.slice(text.indexOf('export type Inserts'))
+
+describe('generate inserts', () => {
+  it('writes nothing more unless asked', () => {
+    const rows = [writable({ table_name: 'users', column_name: 'id', udt_name: 'int4' })]
+    expect(generate(rows)).not.toContain('Inserts')
+    expect(generate(rows)).toBe(generate(rows.map(({ column_default, is_identity, identity_generation, is_generated, is_updatable, ...c }) => c)))
+  })
+
+  it('requires a not null column with no default, and lets the rest be left out', () => {
+    const text = generate([
+      writable({ table_name: 'users', column_name: 'id', udt_name: 'int4', ordinal_position: 1, column_default: "nextval('users_id_seq'::regclass)" })
+      ,writable({ table_name: 'users', column_name: 'email', udt_name: 'text', ordinal_position: 2 })
+      ,writable({ table_name: 'users', column_name: 'name', udt_name: 'text', ordinal_position: 3, is_nullable: 'YES' })
+      ,writable({ table_name: 'users', column_name: 'active', udt_name: 'bool', ordinal_position: 4, column_default: 'true' })
+      ,writable({ table_name: 'users', column_name: 'n', udt_name: 'int8', ordinal_position: 5, is_identity: 'YES', identity_generation: 'BY DEFAULT' })
+    ], { inserts: true })
+    expect(inserts(text)).toBe([
+      'export type Inserts = {'
+      ,'  users: {'
+      ,'    id?: number'
+      ,'    email: string'
+      ,'    name?: string | null'
+      ,'    active?: boolean'
+      ,'    n?: number | string | bigint'
+      ,'  }'
+      ,'}'
+      ,''
+    ].join('\n'))
+  })
+
+  it('leaves out what an insert cannot name, and a table left with nothing', () => {
+    const text = generate([
+      writable({ table_name: 't', column_name: 'id', udt_name: 'int4', ordinal_position: 1, is_identity: 'YES', identity_generation: 'ALWAYS' })
+      ,writable({ table_name: 't', column_name: 'total', udt_name: 'numeric', ordinal_position: 2, is_generated: 'ALWAYS' })
+      ,writable({ table_name: 't', column_name: 'note', udt_name: 'text', ordinal_position: 3 })
+      ,writable({ table_name: 'v', column_name: 'x', udt_name: 'text', is_updatable: 'NO' })
+    ], { inserts: true })
+    expect(inserts(text)).toBe('export type Inserts = {\n  t: {\n    note: string\n  }\n}\n')
+    // every column is still read
+    expect(text).toContain('  t: {\n    id: number\n    total: string\n    note: string\n  }')
+    expect(text).toContain('  v: {\n    x: string\n  }')
+  })
+
+  it('writes what node-postgres sends, which is wider than what it reads', () => {
+    const types = ['int4', 'int8', 'numeric', 'money', 'bool', 'date', 'timestamptz', 'jsonb', 'bytea', 'uuid', 'interval']
+    const text = generate(types.map((udt_name, i) => writable({ table_name: 't', column_name: udt_name, udt_name, ordinal_position: i })), { inserts: true })
+    expect(inserts(text)).toBe([
+      'export type Inserts = {'
+      ,'  t: {'
+      ,'    int4: number'
+      ,'    int8: number | string | bigint'
+      ,'    numeric: number | string'
+      ,'    money: number | string'
+      ,'    bool: boolean'
+      ,'    date: Date | string'
+      ,'    timestamptz: Date | string'
+      ,'    jsonb: unknown'
+      ,'    bytea: Buffer'
+      ,'    uuid: string'
+      ,'    interval: string'
+      ,'  }'
+      ,'}'
+      ,''
+    ].join('\n'))
+  })
+
+  it('writes an array as its element in one, an enum as its labels', () => {
+    const text = generate([
+      writable({ table_name: 't', column_name: 'ids', udt_name: '_int8', ordinal_position: 1 })
+      ,writable({ table_name: 't', column_name: 'tags', udt_name: '_text', ordinal_position: 2 })
+      ,writable({ table_name: 't', column_name: 'mood', udt_name: 'mood', enum_labels: ['sad', 'ok'], ordinal_position: 3 })
+      ,writable({ table_name: 't', column_name: 'moods', udt_name: '_mood', enum_labels: ['sad', 'ok'], ordinal_position: 4 })
+    ], { inserts: true })
+    expect(inserts(text)).toContain('    ids: Array<number | string | bigint>\n    tags: Array<string>\n    mood: "sad" | "ok"\n    moods: Array<"sad" | "ok">\n')
+  })
+
+  it('lets writeTypes override, by udt_name, without touching the reads', () => {
+    const text = generate([
+      writable({ table_name: 't', column_name: 'at', udt_name: 'timestamptz', ordinal_position: 1 })
+      ,writable({ table_name: 't', column_name: 'n', udt_name: 'int8', ordinal_position: 2 })
+      ,writable({ table_name: 't', column_name: 'ns', udt_name: '_int8', ordinal_position: 3 })
+    ], { inserts: true, types: { timestamptz: 'string' }, writeTypes: { timestamptz: 'string', int8: 'number' } })
+    expect(inserts(text)).toContain('    at: string\n    n: number\n    ns: Array<number>\n')
+    expect(text).toContain('export type Rows = {\n  t: {\n    at: string\n    n: string\n    ns: Array<string>\n')
+  })
+
+  it('names the type', () => {
+    const text = generate([writable({ table_name: 't', column_name: 'x', udt_name: 'text' })], { inserts: true, insertTypeName: 'Writes' })
+    expect(text).toContain('export type Writes = {')
+  })
+
+  it('refuses rows from the query before it read defaults and identities', () => {
+    expect(() => generate([column({ table_name: 't', column_name: 'x', udt_name: 'text' })], { inserts: true }))
+      .toThrow('inserts needs the rows of the current postgresColumns')
+  })
+})
+
+describe('generate columns', () => {
+  it('writes every table its column names, by position', () => {
+    const text = generate([
+      column({ table_name: 'users', column_name: 'email', udt_name: 'text', ordinal_position: 2 })
+      ,column({ table_name: 'users', column_name: 'id', udt_name: 'int4', ordinal_position: 1 })
+      ,column({ table_name: 'odd-table', column_name: 'odd col', udt_name: 'text' })
+    ], { columns: true })
+    expect(text.slice(text.indexOf('export const'))).toBe([
+      'export const columns = {'
+      ,'  "odd-table": ["odd col"],'
+      ,'  users: ["id", "email"],'
+      ,'} as const'
+      ,''
+    ].join('\n'))
+  })
+
+  it('names the constant, and comes after the types', () => {
+    const text = generate([writable({ table_name: 't', column_name: 'x', udt_name: 'text' })], { inserts: true, columns: true, columnsName: 'tableColumns' })
+    expect(text.indexOf('export type Rows')).toBeLessThan(text.indexOf('export type Inserts'))
+    expect(text.indexOf('export type Inserts')).toBeLessThan(text.indexOf('export const tableColumns = {'))
+  })
+})
+
 describe('postgresColumns', () => {
   it('reads the schemas from one text[] parameter', () => {
     expect(postgresColumns).toContain('any($1::text[])')
     expect(postgresColumns).not.toContain('$2')
+  })
+
+  it('reads what inserts needs', () => {
+    for (const c of ['column_default', 'is_identity', 'identity_generation', 'is_generated', 'is_updatable'])
+      expect(postgresColumns).toContain(`c.${c}`)
   })
 })

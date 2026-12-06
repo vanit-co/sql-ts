@@ -3,8 +3,11 @@
 import { describe, it, expectTypeOf } from 'vitest'
 import {
   schema, alias, as, sql, select, selectAs, where, join, all, pick, expr, rename, nullable, joinWith,
+  insert, update, raw,
   type RowOf, type Row, type SelectAsRow,
 } from '../src/index'
+import { query } from '../src/pg'
+import type { Pool } from 'pg'
 
 // what `pg.query<R>(q)` gives back, without the driver
 declare const pg: { query: <R>(q: unknown) => Promise<{ rows: Array<R> }> }
@@ -106,6 +109,42 @@ describe('Typed result rows', () => {
     expectTypeOf<SelectAsRow<typeof a>>().toEqualTypeOf<{ author_id: number | null; author_email: string | null }>()
     const q = select`SELECT ${rename(nullable(users.email), 'author_email')}`
     expectTypeOf<RowOf<typeof q>>().toEqualTypeOf<{ author_email: string | null }>()
+  })
+
+  it('query types the rows on node-postgres', async () => {
+    const pool = {} as Pool
+    const q = selectAs`SELECT ${all(users)} FROM ${users}`
+      .append(where` WHERE ${users.id} = ${7}`)
+    const { rows, rowCount } = await query(pool)(q)
+    expectTypeOf(rows[0].u_email).toEqualTypeOf<string>()
+    expectTypeOf(rowCount).toEqualTypeOf<number | null>()
+    // @ts-expect-error: the query doesn't select it
+    rows[0].u_name
+  })
+
+  it('typed writes', () => {
+    type Rows = { users: { id: number; email: string; name: string | null; created_at: Date } }
+    type Inserts = { users: { email: string; name?: string | null; created_at?: Date | string } }
+    const users = schema<Rows['users'], Inserts['users']>()({ table: 'users', columns: ['id', 'email', 'name', 'created_at'], alias: 'u' })
+
+    insert(users, { email: 'ada@example.com', created_at: raw('now()') })
+    // @ts-expect-error: email is required
+    insert(users, { name: 'Ada' })
+    // @ts-expect-error: id is generated always
+    insert(users, { id: 1, email: 'ada@example.com' })
+    // @ts-expect-error: email is not null
+    update(users, { email: null })
+    update(users, { name: null })
+  })
+
+  it('generate inserts and columns feed schema', () => {
+    type Rows = { users: { id: number; email: string; created_at: Date } }
+    type Inserts = { users: { email: string; created_at?: Date | string } }
+    const columns = { users: ['id', 'email', 'created_at'] } as const
+    const users = schema<Rows['users'], Inserts['users']>()({ table: 'users', columns: columns.users, alias: 'u' })
+    const q = selectAs`SELECT ${all(users)} FROM ${users}`
+    expectTypeOf<RowOf<typeof q>>().toEqualTypeOf<{ u_id: number; u_email: string; u_created_at: Date }>()
+    insert(users, { email: 'a' })
   })
 
   it('joinWith keeps the row of each part', () => {

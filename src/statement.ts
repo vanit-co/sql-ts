@@ -1,10 +1,12 @@
 import * as sym from './symbol'
 import { Fragment ,fragment } from './fragment'
-import { Column ,SchemaTable ,Table ,TypedTable } from './schema'
+import { Column ,SchemaTable ,Table } from './schema'
+import type { WriteOf } from './schema'
 import { zipLongest } from './list'
 import { Result ,result } from './result'
 import { identifier } from './identifier'
 import type { RowOfBinds } from './row'
+import type { Value } from './value'
 
 type Pair = [string, any?]
 type PairTransformer = (pair: Pair) => Array<Pair>
@@ -110,19 +112,41 @@ const empty: Result = sql``
 const value = (v: any): any =>
   v && v[sym.SYM_COLUMN] ? identifier((v[sym.SYM_COLUMN] as Column).name) : v
 
-const insert = <T extends string>(table: SchemaTable<T> | TypedTable<T, string, unknown> ,...colsVals: Array<{ [K in T]?: any }>): Result => {
+// the column names of a table, plain or typed
+type ColumnsOf<X> = Extract<keyof X, string>
+
+// a value as insert and update write it: of the column's type, a raw
+// expression, or another column
+type Writable<V> = V | Value | { readonly [k: symbol]: Column }
+
+// A table given its write type W (schema<R, W>()) checks every value: the
+// columns W requires are required, the rest may be left out, a column W does
+// not have (one postgres computes) can't be named, and `null` goes only where
+// W allows it. Without W, anything goes, as before.
+type InsertValues<T extends string, W> =
+  unknown extends W ? { [K in T]?: any }
+  : { [K in T & keyof W as {} extends Pick<W, K> ? never : K]: Writable<W[K]> }
+    & { [K in T & keyof W as {} extends Pick<W, K> ? K : never]?: Writable<W[K]> }
+
+// an update leaves alone what it does not name, so every column is optional
+type UpdateValues<T extends string, W> =
+  unknown extends W ? { [K in T]?: any }
+  : { [K in T & keyof W]?: Writable<W[K]> }
+
+const insert = <X extends SchemaTable<string>>(table: X ,...colsVals: Array<InsertValues<ColumnsOf<X>, WriteOf<X>>>): Result => {
   const tableName = table[sym.SYM_TABLE].name
-  const columns = Object.keys(colsVals[0]).filter(c => colsVals[0][c as T] !== undefined)
+  const rows = colsVals as Array<Record<string, any>>
+  const columns = Object.keys(rows[0]).filter(c => rows[0][c] !== undefined)
 
   const colStrings = columns.map((_, i) => i === 0 ? ' (' : ' ,')
   const colBinds = columns.map(c => identifier(c))
 
-  const [valStrings, valBinds] = colsVals.reduce<[Array<string>, Array<any>]>(
+  const [valStrings, valBinds] = rows.reduce<[Array<string>, Array<any>]>(
     ([ss ,bs] ,row ,rowIdx) => {
       const rowStrings = columns.map((_, colIdx) =>
         colIdx === 0 ? (rowIdx === 0 ? ') values (' : ') ,(') : ' ,'
       )
-      return [[...ss, ...rowStrings], [...bs, ...columns.map(c => value(row[c as T]))]]
+      return [[...ss, ...rowStrings], [...bs, ...columns.map(c => value(row[c]))]]
     }
     ,[[] ,[]]
   )
@@ -134,8 +158,8 @@ const insert = <T extends string>(table: SchemaTable<T> | TypedTable<T, string, 
 // share it and only hand over how the statement opens. Set columns stay
 // unqualified: PostgreSQL rejects `set "u"."email"`.
 const buildUpdate = (head: (t: Table) => [Array<string> ,Array<any>]) =>
-  <T extends string>(table: SchemaTable<T> | TypedTable<T, string, unknown> ,colsVals: { [K in T]?: any }): Result => {
-    const entries = Object.entries(colsVals).filter(([, v]) => v !== undefined)
+  <X extends SchemaTable<string>>(table: X ,colsVals: UpdateValues<ColumnsOf<X>, WriteOf<X>>): Result => {
+    const entries = Object.entries(colsVals as Record<string, any>).filter(([, v]) => v !== undefined)
 
     // `update "users"` with no set list is invalid in every dialect. Refusing it
     // here names the cause, where the database would only report a syntax

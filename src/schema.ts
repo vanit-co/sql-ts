@@ -23,9 +23,11 @@ type Params<T extends string> = {
 }
 
 // Type-only brands: they never exist at runtime. COL carries the prefix, name and
-// value type of a typed column, ROW the row record of a typed table.
+// value type of a typed column, ROW the row record of a typed table, and WRITE
+// what an insert into it takes, `unknown` when nobody said.
 declare const COL: unique symbol
 declare const ROW: unique symbol
+declare const WRITE: unique symbol
 
 type ColumnMeta<P extends string = string, N extends string = string, V = unknown> = {
   readonly prefix: P
@@ -37,13 +39,16 @@ type TypedColumn<P extends string, N extends string, V> = {
   [KC in symbol]: Column & { readonly [COL]: ColumnMeta<P, N, V> }
 }
 
-// Table built with schema<R>()({...}). Assignable to SchemaTable<T>, so it works
-// everywhere a plain table does.
-type TypedTable<T extends string, A extends string, R> = {
-  readonly [KT in symbol]: Table & { readonly [ROW]: R }
+// Table built with schema<R, W>()({...}). Assignable to SchemaTable<T>, so it
+// works everywhere a plain table does.
+type TypedTable<T extends string, A extends string, R, W = unknown> = {
+  readonly [KT in symbol]: Table & { readonly [ROW]: R ,readonly [WRITE]: W }
 } & {
   [K in T]: TypedColumn<A, K, K extends keyof R ? R[K] : unknown>
 }
+
+// what an insert into a table takes, as schema<R, W>() was given it
+type WriteOf<X> = X extends { readonly [k: symbol]: { readonly [WRITE]: infer W } } ? W : unknown
 
 type TypedParams<T extends string, N extends string, A extends string> = {
   readonly table: N
@@ -51,9 +56,9 @@ type TypedParams<T extends string, N extends string, A extends string> = {
   readonly alias?: A
 }
 
-type TypedSchema<R> = <T extends keyof R & string, N extends string, A extends string = N>(
+type TypedSchema<R, W = unknown> = <T extends keyof R & string, N extends string, A extends string = N>(
   params: TypedParams<T, N, A>
-) => TypedTable<T, A, R>
+) => TypedTable<T, A, R, W>
 
 // Metadata of a typed column, or of every column of a typed table; never for untyped input
 type ColumnMetaOf<C> = C extends { readonly [k: symbol]: { readonly [COL]: infer M } }
@@ -74,7 +79,9 @@ const makeColumns = <T extends string>(prefix: string ,cols: ReadonlyArray<T>): 
     ,{} as SchemaColumn<T>
   )
 
-function schema<R extends object>(): TypedSchema<R>
+// R is the row a table reads as. W, optional, is what an insert into it takes
+// (generated as `Inserts`), and makes insert and update check their values
+function schema<R extends object, W = unknown>(): TypedSchema<R, W>
 function schema<T extends string>(params: Params<T>): SchemaTable<T>
 function schema<T extends string>(params?: Params<T>): SchemaTable<T> | TypedSchema<object> {
   if(params === undefined) return schema as unknown as TypedSchema<object>
@@ -93,7 +100,7 @@ function as(col: { [K in symbol]: Column }): string {
   return c.prefix + '_' + c.name
 }
 
-function alias<T extends string, R, NA extends string>(t: TypedTable<T, string, R>, newAlias: NA): TypedTable<T, NA, R>
+function alias<T extends string, R, W, NA extends string>(t: TypedTable<T, string, R, W>, newAlias: NA): TypedTable<T, NA, R, W>
 function alias<T extends string>(t: SchemaTable<T> ,newAlias: string): SchemaTable<T>
 function alias<T extends string>(t: SchemaTable<T> ,newAlias: string): SchemaTable<T> {
   return schema({
@@ -109,12 +116,12 @@ function alias<T extends string>(t: SchemaTable<T> ,newAlias: string): SchemaTab
 // `| null`, and every row built from it carries them.
 type Nullable<R> = { [K in keyof R]: R[K] | null }
 
-function nullable<T extends string, A extends string, R>(t: TypedTable<T, A, R>): TypedTable<T, A, Nullable<R>>
+function nullable<T extends string, A extends string, R, W>(t: TypedTable<T, A, R, W>): TypedTable<T, A, Nullable<R>, W>
 function nullable<P extends string, N extends string, V>(c: TypedColumn<P, N, V>): TypedColumn<P, N, V | null>
 function nullable<X>(x: X): X
 function nullable<X>(x: X): X {
   return x
 }
 
-export type { SchemaTable ,SchemaColumn ,Table ,Column ,TypedTable ,TypedColumn ,SelectAsRow ,Row ,Metas ,ColumnMetaOf }
+export type { SchemaTable ,SchemaColumn ,Table ,Column ,TypedTable ,TypedColumn ,SelectAsRow ,Row ,Metas ,ColumnMetaOf ,WriteOf }
 export { schema ,as ,alias ,nullable }

@@ -40,6 +40,14 @@ All notable changes to this project are documented here. The format follows
   `undefined`), instead of building `update "t"` with no `SET`, which no
   database accepts.
 
+### Fixed
+- A row missing a column passed for one that has it. TypeScript compared two
+  `SelectAsRow` (or `Row`) instances by the variance it measured for their
+  parameter, which read as independent, so `RowOf<typeof q>` of a two-column
+  select was accepted where the whole table's row was expected. The rows are
+  now compared key by key. Code that compiled only because of this was reading
+  columns its query does not return.
+
 ## [1.2.0] - 2026-12-02
 
 ### Added

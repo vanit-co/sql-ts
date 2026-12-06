@@ -106,6 +106,24 @@ describe('inferred rows', () => {
     row.email
   })
 
+  // TypeScript compares two instances of one generic alias by the variance it
+  // measured for the parameter, and measured on a bare mapped type it read as
+  // independent: any row passed for any other of the same alias
+  it('a row missing a column does not stand in for one that has it', () => {
+    const short = selectAs`select ${pick(users.id)}`
+    const full = selectAs`select ${all(users)}`
+    expectTypeOf<RowOf<typeof short> extends RowOf<typeof full> ? true : false>().toEqualTypeOf<false>()
+    expectTypeOf<RowOf<typeof full> extends RowOf<typeof short> ? true : false>().toEqualTypeOf<true>()
+    const bareShort = select`select ${pick(users.id)}`
+    const bareFull = select`select ${all(users)}`
+    expectTypeOf<RowOf<typeof bareShort> extends RowOf<typeof bareFull> ? true : false>().toEqualTypeOf<false>()
+    expectTypeOf<SelectAsRow<typeof users.id> extends SelectAsRow<typeof users> ? true : false>().toEqualTypeOf<false>()
+    expectTypeOf<Row<typeof users.id> extends Row<typeof users> ? true : false>().toEqualTypeOf<false>()
+    const encode = (row: RowOf<typeof full>) => row.u_email
+    // @ts-expect-error the short row has no u_email
+    encode(null as unknown as RowOf<typeof short>)
+  })
+
   it('append merges what each side selects and keeps it through a where', () => {
     const q = selectAs`SELECT ${all(users)}`
       .append(selectAs` ,${count}`)

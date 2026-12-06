@@ -67,11 +67,18 @@ type ColumnMetaOf<C> = C extends { readonly [k: symbol]: { readonly [COL]: infer
 
 type Metas<X> = X extends unknown ? ColumnMetaOf<X> | ColumnMetaOf<X[Exclude<keyof X, symbol>]> : never
 
+// Both rows below are conditional types on purpose. Two instances of one
+// generic alias are compared by the variance TypeScript measured for its
+// parameter, and it measures with marker types that are no column: a bare
+// mapped type comes out {} for any of them, the parameter reads as
+// independent, and a two-column row passed for the whole table's. A
+// conditional resolves to a mapped type of no alias, compared key by key.
+
 // Row shape returned by selectAs: keys are `prefix_column`
-type SelectAsRow<X> = { [M in Metas<X> as `${M['prefix']}_${M['name']}`]: M['type'] }
+type SelectAsRow<X> = [X] extends [never] ? {} : { [M in Metas<X> as `${M['prefix']}_${M['name']}`]: M['type'] }
 
 // Row shape returned by sql / select: keys are the bare column names
-type Row<X> = { [M in Metas<X> as M['name']]: M['type'] }
+type Row<X> = [X] extends [never] ? {} : { [M in Metas<X> as M['name']]: M['type'] }
 
 const makeColumns = <T extends string>(prefix: string ,cols: ReadonlyArray<T>): SchemaColumn<T> =>
   cols.reduce(

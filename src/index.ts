@@ -1,8 +1,9 @@
 export { toMysql ,toPostgres } from './dialect'
 export { concat ,preparedStatementName } from './result'
-export { schema ,as ,alias } from './schema'
+export { schema ,as ,alias ,nullable } from './schema'
 export * from './statement'
 export * from './wildcard'
+export * from './combinator'
 
 export type { Fragment } from './fragment'
 export type { Result } from './result'

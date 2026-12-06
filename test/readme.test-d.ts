@@ -2,7 +2,7 @@
 // other.
 import { describe, it, expectTypeOf } from 'vitest'
 import {
-  schema, alias, as, select, selectAs, where, join, all, pick, expr,
+  schema, alias, as, sql, select, selectAs, where, join, all, pick, expr, rename, nullable, joinWith,
   type RowOf, type Row, type SelectAsRow,
 } from '../src/index'
 
@@ -84,5 +84,32 @@ describe('Typed result rows', () => {
     const users = schema<Rows['users']>()({ table: 'users', columns: ['id', 'email', 'created_at'], alias: 'u' })
     const q = selectAs`SELECT ${all(users)} FROM ${users}`
     expectTypeOf<RowOf<typeof q>>().toEqualTypeOf<{ u_id: number; u_email: string; u_created_at: Date }>()
+  })
+
+  it('rename takes the column type', () => {
+    const q = select`SELECT ${pick(posts.id)} ,${rename(users.email, 'author_email')} FROM ${posts}`
+      .append(join` JOIN ${users} ON ${users.id} = ${posts.user_id}`)
+    expectTypeOf<Flat<RowOf<typeof q>>>().toEqualTypeOf<{ id: number; author_email: string }>()
+  })
+
+  it('nullable adds null to a left-joined table', () => {
+    const author = nullable(users)
+    const q = selectAs`SELECT ${all(posts, author)} FROM ${posts}`
+      .append(join` LEFT JOIN ${author} ON ${author.id} = ${posts.user_id}`)
+    expectTypeOf<RowOf<typeof q>>().toEqualTypeOf<{
+      p_id: number; p_user_id: number; p_title: string | null; u_id: number | null; u_email: string | null
+    }>()
+  })
+
+  it('nullable composes with alias and rename', () => {
+    const a = nullable(alias(users, 'author'))
+    expectTypeOf<SelectAsRow<typeof a>>().toEqualTypeOf<{ author_id: number | null; author_email: string | null }>()
+    const q = select`SELECT ${rename(nullable(users.email), 'author_email')}`
+    expectTypeOf<RowOf<typeof q>>().toEqualTypeOf<{ author_email: string | null }>()
+  })
+
+  it('joinWith keeps the row of each part', () => {
+    const columns = joinWith(' ,')([select`${pick(posts.id)}`, undefined, select`${expr<boolean>()(sql`true`, 'ok')}`])
+    expectTypeOf<Flat<RowOf<typeof columns>>>().toEqualTypeOf<{ id: number; ok: boolean }>()
   })
 })

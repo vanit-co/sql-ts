@@ -213,6 +213,9 @@ And the helpers you interpolate into them:
 - `all(users, posts)` expands every column of the tables; `pick(users.id, posts.title)` the ones you name.
 - `as(users.email)` is the result key `selectAs` gives a column: `'u_email'`.
 - `expr<number>()(fragment, 'name')` is a computed column, `(...) as "name"`.
+- `rename(users.email, 'login')` is a column under another name, typed as the column is.
+- `nullable(users)` is a table read through a left join: same SQL, its columns typed `| null`.
+- `and(...)`, `or(...)` and `joinWith(sep)([...])` combine conditions and lists, leaving out the ones that are off.
 - `raw('now()')` puts trusted SQL text in as-is, never bound.
 
 ---
@@ -430,7 +433,7 @@ The examples in this section use these typed `users` and `posts`.
 `RowOf<typeof q>` is the row the query selects. Only some interpolations add to it, because the same column reads the same in a select list and in a `WHERE`:
 
 - `all(...)` and `pick(...)` of typed tables add their columns: `alias_column` under `selectAs`, the bare name under `sql` and `select`.
-- `expr<V>()(fragment, name)` adds `name: V` (see below).
+- `expr<V>()(fragment, name)` adds `name: V`, and `rename(column, name)` adds `name` with the column's type (see below).
 - Bare columns (`${users.id}`), tables, values and nested fragments add nothing. To select one column and have it typed, use `pick(users.id)`.
 - `append` and `concat` merge both sides, so a `WHERE` or `ORDER BY` appended to a select keeps its row.
 
@@ -468,6 +471,37 @@ type R = RowOf<typeof q>   // { u_id: number; u_email: string; post_count: numbe
 ```
 
 `V` is what your driver hands back, which isn't always what the SQL computes: node-postgres returns `count(*)`, a `bigint`, as a string. Hence the `::int` above.
+
+#### A column under another name: `rename`
+
+`rename(column, name)` writes `("alias"."column") as "name"` and adds `name` to the row with the column's own type, so you don't restate it the way `expr<V>()` needs. The column is always qualified, whatever tag it lands in.
+
+```ts
+import { select, join, pick, rename, type RowOf } from '@vanit-co/sql-ts'
+
+const q = select`SELECT ${pick(posts.id)} ,${rename(users.email, 'author_email')} FROM ${posts}`
+  .append(join` JOIN ${users} ON ${users.id} = ${posts.user_id}`)
+q.text
+// SELECT "p"."id" ,("u"."email") as "author_email" FROM "posts" "p" JOIN "users" "u" ON "u"."id" = "p"."user_id"   (wrapped)
+type R = RowOf<typeof q>   // { id: number; author_email: string }
+```
+
+#### Left joins: `nullable`
+
+A row's types come from the columns it selects. sql-ts doesn't read your joins, so a column of a left-joined table is typed as its table declares it, even though it reads `null` when nothing matched. `nullable(table)` says so: it returns the same table, rendered exactly the same, with every column typed `| null`. `nullable(column)` does the same for one column.
+
+```ts
+import { selectAs, join, all, nullable, type RowOf } from '@vanit-co/sql-ts'
+
+const author = nullable(users)
+
+const q = selectAs`SELECT ${all(posts, author)} FROM ${posts}`
+  .append(join` LEFT JOIN ${author} ON ${author.id} = ${posts.user_id}`)
+type R = RowOf<typeof q>
+// { p_id: number; p_user_id: number; p_title: string | null; u_id: number | null; u_email: string | null }
+```
+
+It composes with `alias`, in either order (`nullable(alias(users, 'author'))`), and with `rename` (`rename(nullable(users.email), 'author_email')` is `string | null`).
 
 #### Generating the type records from your database
 
@@ -543,7 +577,7 @@ update(users, { email: users.id }).text
 // update "users" set "email" = "id"                     (a column as the value)
 ```
 
-`undefined` values are left out of the `SET`, and `null` is bound, setting the column to `NULL`.
+`undefined` values are left out of the `SET`, and `null` is bound, setting the column to `NULL`. When every value is `undefined`, nothing is left to set, and `update` throws (`update of "users": no column to set`) rather than build `update "users"` with no `SET`, which no database accepts. The same applies to `updateAs`.
 
 #### `updateAs(table, colsVals)`
 
@@ -612,6 +646,50 @@ q.values // [7, '%TypeScript%']
 ```
 
 In math terms, queries form a monoid: `concat` is associative and `empty` is its identity. In practice it means any way of combining fragments (`reduce`, `pipe`, `.append` chains) gives the same query.
+
+#### Conditions: `and`, `or` and `joinWith`
+
+`and(...conditions)` and `or(...conditions)` join the conditions that are present and leave out the ones that are off: `undefined`, `empty`, or a group with nothing in it. That replaces the `WHERE true` + `AND ...` pattern above, and it nests.
+
+```ts
+import { selectAs, where, all, and, or } from '@vanit-co/sql-ts'
+
+type Filters = { userId?: number; titleLike?: string; untitled?: boolean }
+
+const findPosts = ({ userId, titleLike, untitled }: Filters) =>
+  selectAs`SELECT ${all(posts)} FROM ${posts}`
+    .append(where` WHERE ${and(
+      userId !== undefined ? where`${posts.user_id} = ${userId}` : undefined,
+      or(
+        titleLike !== undefined ? where`${posts.title} LIKE ${titleLike}` : undefined,
+        untitled ? where`${posts.title} IS NULL` : undefined,
+      ),
+    )}`)
+
+findPosts({ userId: 7, titleLike: '%sql%', untitled: true }).text
+// SELECT ... FROM "posts" "p" WHERE (("p"."user_id" = $1) and ((("p"."title" LIKE $2) or ("p"."title" IS NULL))))   (shortened)
+
+findPosts({ userId: 7 }).text
+// SELECT ... FROM "posts" "p" WHERE (("p"."user_id" = $1))   (shortened; the empty or is left out)
+
+findPosts({}).text
+// SELECT ... FROM "posts" "p" WHERE true   (shortened)
+```
+
+- Each condition is wrapped in parentheses, and so is the whole group, so an `or` keeps its meaning inside an `and`.
+- A group with nothing present renders `true` for `and` and `false` for `or`, so `WHERE ${and()}` is still valid. Inside another group it is left out, as a filter that is off, rather than read as a `false` that would empty the query.
+- To combine a list, spread it: `or(...ids.map(id => where`${posts.id} = ${id}`))`.
+
+`joinWith(separator)(parts)` is the general form: the parts present, with the separator between them, and the empty fragment if none is. The separator is SQL text written as given, like `raw`: only pass strings you wrote yourself.
+
+```ts
+import { select, joinWith, pick, expr, sql } from '@vanit-co/sql-ts'
+
+const columns = joinWith(' ,')([select`${pick(posts.id)}`, undefined, select`${expr<boolean>()(sql`true`, 'ok')}`])
+columns.text   // "p"."id" ,(true) as "ok"
+```
+
+The row of each part is kept, so `RowOf<typeof columns>` is `{ id: number; ok: boolean }`.
 
 #### Fragments inside fragments
 

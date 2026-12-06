@@ -137,6 +137,11 @@ const buildUpdate = (head: (t: Table) => [Array<string> ,Array<any>]) =>
   <T extends string>(table: SchemaTable<T> | TypedTable<T, string, unknown> ,colsVals: { [K in T]?: any }): Result => {
     const entries = Object.entries(colsVals).filter(([, v]) => v !== undefined)
 
+    // `update "users"` with no set list is invalid in every dialect. Refusing it
+    // here names the cause, where the database would only report a syntax
+    // error at whatever was appended next
+    if(entries.length === 0) throw new Error(`update of "${table[sym.SYM_TABLE].name}": no column to set`)
+
     const [strings ,binds] = entries.reduce<[Array<string> ,Array<any>]>(
       ([ss ,bs], [colName, v], i) => [[...ss ,i === 0 ? ' set ' : ' ,' ,' = '] ,[...bs ,identifier(colName) ,value(v)]]
       ,head(table[sym.SYM_TABLE])

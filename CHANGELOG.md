@@ -4,6 +4,24 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- `nullable(table)` and `nullable(column)`: a table or column read through a left
+  join. It renders exactly as before, and its columns are typed `| null` in every
+  row built from it.
+- `rename(column, name)`: a column selected under another name,
+  `("u"."email") as "name"`, adding `name` to the row with the column's own type.
+- `and(...conditions)`, `or(...conditions)` and `joinWith(separator)(parts)`:
+  combinators that leave out the parts that are off (`undefined`, `empty`, or a
+  group with nothing in it). `and` and `or` wrap each condition and the group.
+  With nothing present, they render `true` and `false`.
+
+### Changed
+- `update` and `updateAs` throw when no column is left to set (every value
+  `undefined`), instead of building `update "t"` with no `SET`, which no
+  database accepts.
+
 ## [1.2.0] - 2026-12-02
 
 ### Added

@@ -103,5 +103,18 @@ function alias<T extends string>(t: SchemaTable<T> ,newAlias: string): SchemaTab
   })
 }
 
-export type { SchemaTable ,SchemaColumn ,Table ,Column ,TypedTable ,TypedColumn ,SelectAsRow ,Row ,Metas }
-export { schema ,as ,alias }
+// A table read through a left join, or one column of it: nothing matched reads
+// null, which the table's type record does not say. The value is returned
+// untouched, so it renders exactly as before; only its columns' types gain
+// `| null`, and every row built from it carries them.
+type Nullable<R> = { [K in keyof R]: R[K] | null }
+
+function nullable<T extends string, A extends string, R>(t: TypedTable<T, A, R>): TypedTable<T, A, Nullable<R>>
+function nullable<P extends string, N extends string, V>(c: TypedColumn<P, N, V>): TypedColumn<P, N, V | null>
+function nullable<X>(x: X): X
+function nullable<X>(x: X): X {
+  return x
+}
+
+export type { SchemaTable ,SchemaColumn ,Table ,Column ,TypedTable ,TypedColumn ,SelectAsRow ,Row ,Metas ,ColumnMetaOf }
+export { schema ,as ,alias ,nullable }

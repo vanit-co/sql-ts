@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import {
   schema, alias, sql, select, selectAs, where, join, orderBy, groupBy, having,
   all, pick, as, expr, insert, update, updateAs, empty, concat, raw,
+  rename, nullable, and, or, joinWith,
   preparedStatementName, toPostgres, toMysql,
 } from '../src/index'
 
@@ -219,6 +220,22 @@ describe('Reference', () => {
         + ' ,(select count(*)::int from "posts" "p" where "p"."user_id" = "u"."id") as "post_count" FROM "users" "u"'
       )
     })
+
+    it('rename', () => {
+      const q = select`SELECT ${pick(posts.id)} ,${rename(users.email, 'author_email')} FROM ${posts}`
+        .append(join` JOIN ${users} ON ${users.id} = ${posts.user_id}`)
+      expect(q.text).toBe('SELECT "p"."id" ,("u"."email") as "author_email" FROM "posts" "p" JOIN "users" "u" ON "u"."id" = "p"."user_id"')
+    })
+
+    it('nullable', () => {
+      const author = nullable(users)
+      const q = selectAs`SELECT ${all(posts, author)} FROM ${posts}`
+        .append(join` LEFT JOIN ${author} ON ${author.id} = ${posts.user_id}`)
+      expect(q.text).toBe(
+        'SELECT "p"."id" as "p_id" ,"p"."user_id" as "p_user_id" ,"p"."title" as "p_title" ,"u"."id" as "u_id" ,"u"."email" as "u_email"'
+        + ' FROM "posts" "p" LEFT JOIN "users" "u" ON "u"."id" = "p"."user_id"'
+      )
+    })
   })
 
   describe('Statement builders', () => {
@@ -245,6 +262,8 @@ describe('Reference', () => {
       expect(r.values).toEqual([null])
 
       expect(update(users, { email: users.id }).text).toBe('update "users" set "email" = "id"')
+
+      expect(() => update(users, { email: undefined })).toThrow('update of "users": no column to set')
     })
 
     it('updateAs', () => {
@@ -287,6 +306,32 @@ describe('Reference', () => {
         + ' WHERE true AND "u"."id" = $1 AND "p"."title" LIKE $2'
       )
       expect(q.values).toEqual([7, '%TypeScript%'])
+    })
+
+    it('and and or', () => {
+      type Filters = { userId?: number; titleLike?: string; untitled?: boolean }
+
+      const findPosts = ({ userId, titleLike, untitled }: Filters) =>
+        selectAs`SELECT ${all(posts)} FROM ${posts}`
+          .append(where` WHERE ${and(
+            userId !== undefined ? where`${posts.user_id} = ${userId}` : undefined,
+            or(
+              titleLike !== undefined ? where`${posts.title} LIKE ${titleLike}` : undefined,
+              untitled ? where`${posts.title} IS NULL` : undefined,
+            ),
+          )}`)
+
+      const all3 = findPosts({ userId: 7, titleLike: '%sql%', untitled: true })
+      expect(all3.text).toMatch(/ FROM "posts" "p" WHERE \(\("p"\."user_id" = \$1\) and \(\(\("p"\."title" LIKE \$2\) or \("p"\."title" IS NULL\)\)\)\)$/)
+      expect(all3.values).toEqual([7, '%sql%'])
+      expect(findPosts({ userId: 7 }).text).toMatch(/ FROM "posts" "p" WHERE \(\("p"\."user_id" = \$1\)\)$/)
+      expect(findPosts({}).text).toMatch(/ FROM "posts" "p" WHERE true$/)
+    })
+
+    it('joinWith', () => {
+      const typedPosts = schema<{ id: number }>()({ table: 'posts', columns: ['id'], alias: 'p' })
+      const columns = joinWith(' ,')([select`${pick(typedPosts.id)}`, undefined, select`${expr<boolean>()(sql`true`, 'ok')}`])
+      expect(columns.text).toBe('"p"."id" ,(true) as "ok"')
     })
 
     it('fragments inside fragments', () => {

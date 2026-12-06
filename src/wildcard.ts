@@ -1,6 +1,8 @@
 import * as sym from './symbol'
 import { Value } from './value'
 import { SchemaTable, Column } from './schema'
+import type { ColumnMetaOf } from './schema'
+import { select } from './statement'
 import type { Fragment } from './fragment'
 import type { Columns ,Expr } from './row'
 
@@ -23,6 +25,16 @@ const expr = <V>() => <N extends string>(fragment: Fragment ,name: N): Expr<N, V
   ,content: { fragment ,name }
 }) as unknown as Expr<N, V>
 
+// the value type of a typed column; an untyped one could hold anything
+type ValueOf<C> = [ColumnMetaOf<C>] extends [never] ? any : ColumnMetaOf<C>['type']
+
+// A column selected under another name, `("u"."email") as "name"`, typed as the
+// column is, so the type is not restated by hand the way expr<V>() needs it.
+// The column is written qualified whatever tag it lands in, as the select tag
+// writes it: a column only needs a new name where tables are joined.
+const rename = <C extends { [key: symbol]: Column }, N extends string>(column: C ,name: N): Expr<N, ValueOf<C>> =>
+  expr<ValueOf<C>>()(select`${column}` ,name)
+
 const raw = (content: string): Value => ({
   [sym.SYM_RAW]: true
   ,content
@@ -33,4 +45,5 @@ export {
   ,expr
   ,pick
   ,raw
+  ,rename
 }

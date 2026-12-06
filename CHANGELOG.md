@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.3.1] - 2026-12-06
+
+### Fixed
+- `@vanit-co/sql-ts/pg`'s types in 1.3.0 carried their own copy of the row
+  brands instead of importing them from the package root, so `query(client)(q)`
+  read every row of a query built with the root as `never`. 1.3.0 was built
+  over an existing `dist`, and the build read its own output back. A rebuild
+  now gives the same files, and the build fails if `pg`'s types bundle the
+  row types again.
+
 ## [1.3.0] - 2026-12-06
 
 ### Added

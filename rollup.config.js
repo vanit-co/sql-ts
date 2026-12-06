@@ -9,8 +9,11 @@ const input = { index: './src/index.ts' ,generate: './src/generate.ts' ,pg: './s
 // pg's types name Result and RowOf, whose row brands are unique symbols: a
 // second copy bundled into pg.d.ts would carry other symbols, and RowOf would
 // no longer read the row of a query built with the package root. So they stay
-// imports, of the root's own declarations, in the format each one is for
-const fromIndex = id => /(^|[\\/])(result|row)$/.test(id)
+// imports, of the root's own declarations, in the format each one is for.
+// `index.js` and `index.mjs` are on the list too: a build over an existing
+// dist reads its own pg.d.ts back, and that one already imports them. 1.3.0
+// was published from such a build, and its RowOf read every row as never
+const fromIndex = id => /(^|[\\/])(result|row|index\.m?js)$/.test(id)
 
 // one config with both outputs, so tsc's pg.d.ts is read once, before the
 // first output overwrites it
